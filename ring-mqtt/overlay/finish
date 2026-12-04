@@ -1,0 +1,13 @@
+#!/command/with-contenv bashio
+
+status=$1
+if [[ "$status" -eq 256 ]]; then
+    status=$((128 + $2))
+fi
+
+# SIGTERM/SIGINT are normal when Supervisor stops the service.
+if [[ "$status" -ne 0 && "$status" -ne 143 && "$status" -ne 130 ]]; then
+    bashio::log.warning "Ring-MQTT exited with an error; stopping the container."
+    printf '%s\n' "$status" > /run/s6-linux-init-container-results/exitcode
+    exec /run/s6/basedir/bin/halt
+fi

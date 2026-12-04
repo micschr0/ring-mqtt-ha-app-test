@@ -1,0 +1,2474 @@
+diff --git a/go.mod b/go.mod
+index 899ca6e..9602c78 100644
+--- a/go.mod
++++ b/go.mod
+@@ -6,7 +6,7 @@ require (
+ 	github.com/eclipse/paho.mqtt.golang v1.5.2
+ 	github.com/expr-lang/expr v1.18.1
+ 	github.com/google/uuid v1.6.0
+-	github.com/gorilla/websocket v1.5.3
++	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+ 	github.com/mattn/go-isatty v0.0.24
+ 	github.com/pion/dtls/v3 v3.1.16
+ 	github.com/pion/ice/v4 v4.4.9
+diff --git a/go.sum b/go.sum
+index bf62a42..6783337 100644
+--- a/go.sum
++++ b/go.sum
+@@ -6,6 +6,8 @@ github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+ github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
+ github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
++github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 h1:PYKzliEgITjLJoJqbV90S0YRaG8LNAsICH6fp6MApC0=
++github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4/go.mod h1:r4w70xmWCQKmi1ONH4KIaBptdivuRPyosB9RmPlGEwA=
+ github.com/mattn/go-colorable v0.1.16 h1:+2YjeAe7xP1OQbZW1jERPWWCDLlNqFNCvjiqGiAt84A=
+ github.com/mattn/go-colorable v0.1.16/go.mod h1:6LmQG8QLFO4G5z1gPvYEzlUgJ2wF+stgPZH1UqBm1s8=
+ github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsReI=
+diff --git a/internal/api/config.go b/internal/api/config.go
+index 6c340ca..e779769 100644
+--- a/internal/api/config.go
++++ b/internal/api/config.go
+@@ -33,43 +33,40 @@ func configHandler(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 
+ 		if r.Method == "PATCH" {
+-			// no need to validate after merge
+-			data, err = mergeYAML(app.ConfigPath, data)
++			err = app.UpdateConfig(func(current []byte) ([]byte, error) {
++				return mergeYAML(current, data)
++			})
+ 			if err != nil {
+ 				http.Error(w, err.Error(), http.StatusBadRequest)
+-				return
+-			}
+-		} else {
+-			// validate config
+-			if err = yaml.Unmarshal(data, map[string]any{}); err != nil {
+-				http.Error(w, err.Error(), http.StatusInternalServerError)
+-				return
+ 			}
++			return
+ 		}
+-
+-		if err = os.WriteFile(app.ConfigPath, data, 0644); err != nil {
++		var config map[string]any
++		if err = yaml.Unmarshal(data, &config); err != nil {
+ 			http.Error(w, err.Error(), http.StatusInternalServerError)
+ 			return
+ 		}
++
++		if err = app.WriteConfig(data); err != nil {
++			http.Error(w, err.Error(), http.StatusInternalServerError)
++			return
++		}
++	default:
++		w.Header().Set("Allow", "GET, POST, PATCH")
++		w.WriteHeader(http.StatusMethodNotAllowed)
+ 	}
+ }
+ 
+-func mergeYAML(file1 string, yaml2 []byte) ([]byte, error) {
+-	// Read the contents of the first YAML file
+-	data1, err := os.ReadFile(file1)
+-	if err != nil {
+-		return nil, err
+-	}
+-
++func mergeYAML(yaml1, yaml2 []byte) ([]byte, error) {
+ 	// Unmarshal the first YAML file into a map
+ 	var config1 map[string]any
+-	if err = yaml.Unmarshal(data1, &config1); err != nil {
++	if err := yaml.Unmarshal(yaml1, &config1); err != nil {
+ 		return nil, err
+ 	}
+ 
+ 	// Unmarshal the second YAML document into a map
+ 	var config2 map[string]any
+-	if err = yaml.Unmarshal(yaml2, &config2); err != nil {
++	if err := yaml.Unmarshal(yaml2, &config2); err != nil {
+ 		return nil, err
+ 	}
+ 
+@@ -81,21 +78,17 @@ func mergeYAML(file1 string, yaml2 []byte) ([]byte, error) {
+ }
+ 
+ func merge(dst, src map[string]any) map[string]any {
++	if dst == nil {
++		dst = make(map[string]any, len(src))
++	}
+ 	for k, v := range src {
+-		if vv, ok := dst[k]; ok {
+-			switch vv := vv.(type) {
+-			case map[string]any:
+-				v := v.(map[string]any)
+-				dst[k] = merge(vv, v)
+-			case []any:
+-				v := v.([]any)
+-				dst[k] = v
+-			default:
+-				dst[k] = v
++		if old, ok := dst[k].(map[string]any); ok {
++			if next, ok := v.(map[string]any); ok {
++				dst[k] = merge(old, next)
++				continue
+ 			}
+-		} else {
+-			dst[k] = v
+ 		}
++		dst[k] = v
+ 	}
+ 	return dst
+ }
+diff --git a/internal/app/app.go b/internal/app/app.go
+index cbce37e..035bd39 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -1,8 +1,10 @@
+ package app
+ 
+ import (
++	"encoding/json"
+ 	"flag"
+ 	"fmt"
++	"net"
+ 	"os"
+ 	"os/exec"
+ 	"runtime"
+@@ -13,6 +15,10 @@ var (
+ 	Version    string
+ 	Modules    []string
+ 	UserAgent  string
++	HALAN      bool
++	HAHomeKit  string
++	HARTSPUser string
++	HARTSPPass string
+ 	ConfigPath string
+ 	Info       = make(map[string]any)
+ )
+@@ -69,6 +75,11 @@ func Init() {
+ 
+ 	initConfig(config)
+ 	initLogger()
++	if path := os.Getenv("GO2RTC_HA_LAN_POLICY"); path != "" {
++		if err := loadHALANPolicy(path); err != nil {
++			Logger.Fatal().Err(err).Msg("Home Assistant LAN policy unavailable")
++		}
++	}
+ 
+ 	platform := fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH)
+ 	Logger.Info().Str("version", Version).Str("platform", platform).Str("revision", revision).Msg("go2rtc")
+@@ -89,6 +100,38 @@ func Init() {
+ 	Modules = cfg.Mod.Modules
+ }
+ 
++func loadHALANPolicy(path string) error {
++	var policy struct {
++		User    string `json:"username"`
++		Pass    string `json:"password"`
++		HomeKit string `json:"homekit_listen"`
++	}
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return err
++	}
++	if err = json.Unmarshal(data, &policy); err != nil {
++		return fmt.Errorf("invalid LAN policy")
++	}
++	if policy.User == "" || len(policy.Pass) < 16 {
++		return fmt.Errorf("missing LAN RTSP credentials")
++	}
++	HALAN, HAHomeKit, HARTSPUser, HARTSPPass = true, policy.HomeKit, policy.User, policy.Pass
++	return nil
++}
++
++// HAMediaListen keeps configured server ports usable locally without LAN access.
++func HAMediaListen(address string) string {
++	if address == "" || HALAN {
++		return address
++	}
++	_, port, err := net.SplitHostPort(address)
++	if err != nil {
++		return ""
++	}
++	return net.JoinHostPort("127.0.0.1", port)
++}
++
+ func readRevisionTime() (revision, vcsTime string) {
+ 	if info, ok := debug.ReadBuildInfo(); ok {
+ 		for _, setting := range info.Settings {
+diff --git a/internal/app/config.go b/internal/app/config.go
+index 0f95894..ad71603 100644
+--- a/internal/app/config.go
++++ b/internal/app/config.go
+@@ -22,6 +22,13 @@ func LoadConfig(v any) {
+ var configMu sync.Mutex
+ 
+ func PatchConfig(path []string, value any) error {
++	return UpdateConfig(func(data []byte) ([]byte, error) {
++		return yaml.Patch(data, path, value)
++	})
++}
++
++// UpdateConfig keeps read, modify and atomic replacement under the same lock.
++func UpdateConfig(update func([]byte) ([]byte, error)) error {
+ 	if ConfigPath == "" {
+ 		return errors.New("config file disabled")
+ 	}
+@@ -30,14 +37,37 @@ func PatchConfig(path []string, value any) error {
+ 	defer configMu.Unlock()
+ 
+ 	// empty config is OK
+-	b, _ := os.ReadFile(ConfigPath)
+-
+-	b, err := yaml.Patch(b, path, value)
++	b, err := os.ReadFile(ConfigPath)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	return os.WriteFile(ConfigPath, b, 0644)
++	b, err = update(b)
++	if err != nil {
++		return err
++	}
++
++	return writeConfig(b)
++}
++
++// WriteConfig serializes API edits with individual updates such as HomeKit pairing.
++func WriteConfig(data []byte) error {
++	configMu.Lock()
++	defer configMu.Unlock()
++	return writeConfig(data)
++}
++
++func writeConfig(data []byte) error {
++	file, err := os.CreateTemp(filepath.Dir(ConfigPath), ".go2rtc-*.yaml")
++	if err != nil {
++		return err
++	}
++	defer os.Remove(file.Name())
++	_, writeErr := file.Write(data)
++	if err = errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
++		return err
++	}
++	return os.Rename(file.Name(), ConfigPath)
+ }
+ 
+ type flagConfig []string
+diff --git a/internal/gopro/gopro.go b/internal/gopro/gopro.go
+index ee57804..4767ae5 100644
+--- a/internal/gopro/gopro.go
++++ b/internal/gopro/gopro.go
+@@ -1,9 +1,11 @@
+ package gopro
+ 
+ import (
++	"errors"
+ 	"net/http"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/api"
++	"github.com/AlexxIT/go2rtc/internal/app"
+ 	"github.com/AlexxIT/go2rtc/internal/streams"
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+ 	"github.com/AlexxIT/go2rtc/pkg/gopro"
+@@ -11,6 +13,9 @@ import (
+ 
+ func Init() {
+ 	streams.HandleFunc("gopro", func(source string) (core.Producer, error) {
++		if !app.HALAN {
++			return nil, errors.New("gopro: UDP media listener requires LAN streaming")
++		}
+ 		return gopro.Dial(source)
+ 	})
+ 
+diff --git a/internal/hass/hass.go b/internal/hass/hass.go
+index 99c6369..cde2eb1 100644
+--- a/internal/hass/hass.go
++++ b/internal/hass/hass.go
+@@ -9,6 +9,7 @@ import (
+ 	"path"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+@@ -25,7 +26,8 @@ func Init() {
+ 			Listen string `yaml:"listen"`
+ 		} `yaml:"api"`
+ 		Mod struct {
+-			Config string `yaml:"config"`
++			Config    string `yaml:"config"`
++			Discovery bool   `yaml:"discovery"`
+ 		} `yaml:"hass"`
+ 	}
+ 
+@@ -38,46 +40,30 @@ func Init() {
+ 	api.HandleFunc("/streams", apiOK)
+ 	api.HandleFunc("/stream/", apiStream)
+ 
+-	streams.RedirectFunc("hass", func(rawURL string) (string, error) {
+-		rawURL, rawQuery, _ := strings.Cut(rawURL, "#")
++	if err := importConfig(conf.Mod.Config); err != nil {
++		log.Trace().Msgf("[hass] can't import config: %s", err)
++	}
+ 
+-		if location := entities[rawURL[5:]]; location != "" {
+-			if rawQuery != "" {
+-				return location + "#" + rawQuery, nil
+-			}
+-			return location, nil
+-		}
+-
+-		return "", nil
+-	})
++	var discover func() (map[string]string, error)
++	if token := hass.SupervisorToken(); conf.Mod.Discovery && token != "" {
++		discover = func() (map[string]string, error) { return discoverWebRTC(token) }
++	}
++	streams.RedirectFunc("hass", cameraRedirect(discover))
+ 
+ 	streams.HandleFunc("hass", func(source string) (core.Producer, error) {
+ 		// support hass://supervisor?entity_id=camera.driveway_doorbell
+ 		return hass.NewClient(source)
+ 	})
+ 
+-	// load static entries from Hass config
+-	if err := importConfig(conf.Mod.Config); err != nil {
+-		log.Trace().Msgf("[hass] can't import config: %s", err)
+-
+-		api.HandleFunc("api/hass", func(w http.ResponseWriter, _ *http.Request) {
+-			http.Error(w, "no hass config", http.StatusNotFound)
+-		})
+-		return
+-	}
+-
+ 	api.HandleFunc("api/hass", func(w http.ResponseWriter, _ *http.Request) {
+-		once.Do(func() {
+-			// load WebRTC entities from Hass API, works only for add-on version
+-			if token := hass.SupervisorToken(); token != "" {
+-				if err := importWebRTC(token); err != nil {
+-					log.Warn().Err(err).Caller().Send()
+-				}
++		if discover != nil {
++			if err := refreshWebRTC(discover); err != nil {
++				log.Warn().Err(err).Caller().Send()
+ 			}
+-		})
++		}
+ 
+ 		var items []*api.Source
+-		for name, url := range entities {
++		for name, url := range cameraLocations() {
+ 			items = append(items, &api.Source{
+ 				Name: name, URL: "hass:" + name, Location: url,
+ 			})
+@@ -99,6 +85,26 @@ func Init() {
+ 	}
+ }
+ 
++func cameraRedirect(discover func() (map[string]string, error)) streams.Redirect {
++	return func(source string) (string, error) {
++		name, fragment, hasFragment := strings.Cut(strings.TrimPrefix(source, "hass:"), "#")
++		if strings.HasPrefix(name, "//") {
++			return "", nil // Explicit URI, not a camera name.
++		}
++		location := cameraLocations()[name]
++		if location == "" && discover != nil {
++			if err := refreshWebRTC(discover); err != nil {
++				return "", err
++			}
++			location = cameraLocations()[name]
++		}
++		if location != "" && hasFragment {
++			location += "#" + fragment
++		}
++		return location, nil
++	}
++}
++
+ func importConfig(config string) error {
+ 	// support load cameras from Hass config file
+ 	filename := path.Join(config, ".storage/core.config_entries")
+@@ -190,30 +196,48 @@ func importConfig(config string) error {
+ 	return nil
+ }
+ 
+-func importWebRTC(token string) error {
++func discoverWebRTC(token string) (map[string]string, error) {
+ 	hassAPI, err := hass.NewAPI("ws://supervisor/core/websocket", token)
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
++	defer hassAPI.Close()
++	return hassAPI.GetWebRTCEntities()
++}
+ 
+-	webrtcEntities, err := hassAPI.GetWebRTCEntities()
++func refreshWebRTC(discover func() (map[string]string, error)) error {
++	refreshMu.Lock()
++	defer refreshMu.Unlock()
++	if time.Since(lastDiscovery) < time.Minute {
++		return nil
++	}
++	found, err := discover()
+ 	if err != nil {
+ 		return err
+ 	}
+-
+-	if len(webrtcEntities) == 0 {
+-		log.Debug().Msg("[hass] webrtc cameras not found")
+-	}
+-
+-	for name, entityID := range webrtcEntities {
+-		entities[name] = "hass://supervisor?entity_id=" + entityID
+-
+-		log.Debug().Msgf("[hass] load webrtc name=%s entity_id=%s", name, entityID)
+-	}
+-
++	dynamicMu.Lock()
++	dynamic = found
++	dynamicMu.Unlock()
++	lastDiscovery = time.Now()
+ 	return nil
+ }
+ 
++func cameraLocations() map[string]string {
++	dynamicMu.RLock()
++	defer dynamicMu.RUnlock()
++	all := make(map[string]string, len(entities)+len(dynamic))
++	for name, location := range entities {
++		all[name] = location
++	}
++	for name, entity := range dynamic {
++		all[name] = "hass://supervisor?entity_id=" + entity
++	}
++	return all
++}
++
+ var entities = map[string]string{}
+ var log zerolog.Logger
+-var once sync.Once
++var dynamic map[string]string
++var dynamicMu sync.RWMutex
++var refreshMu sync.Mutex
++var lastDiscovery time.Time
+diff --git a/internal/homekit/homekit.go b/internal/homekit/homekit.go
+index 59b84b3..7e401a2 100644
+--- a/internal/homekit/homekit.go
++++ b/internal/homekit/homekit.go
+@@ -1,9 +1,12 @@
+ package homekit
+ 
+ import (
++	"encoding/hex"
+ 	"errors"
++	"net"
+ 	"net/http"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+@@ -38,7 +41,12 @@ func Init() {
+ 	api.HandleFunc("api/homekit/accessories", apiHomekitAccessories)
+ 	api.HandleFunc("api/discovery/homekit", apiDiscovery)
+ 
+-	if cfg.Mod == nil {
++	if len(cfg.Mod) == 0 || !app.HALAN || app.HAHomeKit == "" {
++		return
++	}
++	listener, err := net.Listen("tcp", app.HAHomeKit)
++	if err != nil {
++		log.Error().Err(err).Msg("[homekit] listen")
+ 		return
+ 	}
+ 
+@@ -53,36 +61,47 @@ func Init() {
+ 			continue
+ 		}
+ 
+-		if conf.Pin == "" {
+-			conf.Pin = "19550224" // default PIN
+-		}
+-
+-		pin, err := hap.SanitizePin(conf.Pin)
+-		if err != nil {
+-			log.Error().Err(err).Caller().Send()
+-			continue
++		var pin string
++		if conf.Pin != "" {
++			pin, err = hap.SanitizePin(conf.Pin)
++			if err != nil {
++				log.Error().Err(err).Caller().Send()
++				continue
++			}
++			if strings.ReplaceAll(pin, "-", "") == "19550224" {
++				pin = ""
++			}
+ 		}
+ 
+ 		deviceID := calcDeviceID(conf.DeviceID, id) // random MAC-address
++		private, err := devicePrivate(conf.DevicePrivate, id, len(conf.Pairings) != 0, func(key []byte) error {
++			return app.PatchConfig([]string{"homekit", id, "device_private"}, hex.EncodeToString(key))
++		})
++		if err != nil {
++			log.Error().Err(err).Str("stream", id).Msg("[homekit] export paused")
++			continue
++		}
+ 		name := calcName(conf.Name, deviceID)
+ 		setupID := calcSetupID(id)
+ 
+ 		srv := &server{
+ 			stream:   id,
+ 			pairings: conf.Pairings,
++			sessions: make(map[*hap.Conn]string),
+ 			setupID:  setupID,
+ 		}
+ 
+ 		srv.hap = &hap.Server{
+ 			Pin:             pin,
+ 			DeviceID:        deviceID,
+-			DevicePrivate:   calcDevicePrivate(conf.DevicePrivate, id),
++			DevicePrivate:   private,
+ 			GetClientPublic: srv.GetPair,
++			SavePairing:     srv.saveFirstPairing,
+ 		}
+ 
+ 		srv.mdns = &mdns.ServiceEntry{
+ 			Name: name,
+-			Port: uint16(api.Port),
++			Port: uint16(listener.Addr().(*net.TCPAddr).Port),
+ 			Info: map[string]string{
+ 				hap.TXTConfigNumber: "1",
+ 				hap.TXTFeatureFlags: "0",
+@@ -90,15 +109,13 @@ func Init() {
+ 				hap.TXTModel:        app.UserAgent,
+ 				hap.TXTProtoVersion: "1.1",
+ 				hap.TXTStateNumber:  "1",
+-				hap.TXTStatusFlags:  hap.StatusNotPaired,
+ 				hap.TXTCategory:     calcCategoryID(conf.CategoryID),
+ 				hap.TXTSetupHash:    hap.SetupHash(setupID, deviceID),
+ 			},
+ 		}
++		srv.mdns.ExtraTXT = srv.pairingTXT
+ 		entries = append(entries, srv.mdns)
+ 
+-		srv.UpdateStatus()
+-
+ 		if url := findHomeKitURL(stream.Sources()); url != "" {
+ 			// 1. Act as transparent proxy for HomeKit camera
+ 			srv.proxyURL = url
+@@ -114,8 +131,21 @@ func Init() {
+ 		log.Trace().Msgf("[homekit] new server: %s", srv.mdns)
+ 	}
+ 
+-	api.HandleFunc(hap.PathPairSetup, hapHandler)
+-	api.HandleFunc(hap.PathPairVerify, hapHandler)
++	if len(entries) == 0 {
++		_ = listener.Close()
++		return
++	}
++	// HAP hijacks the TCP connection. Serve only the two pairing routes.
++	mux := http.NewServeMux()
++	mux.HandleFunc("POST "+hap.PathPairSetup, hapHandler)
++	mux.HandleFunc("POST "+hap.PathPairVerify, hapHandler)
++	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
++	log.Info().Str("addr", listener.Addr().String()).Msg("[homekit] listen")
++	go func() {
++		if err := server.Serve(listener); err != nil {
++			log.Error().Err(err).Msg("[homekit] serve")
++		}
++	}()
+ 
+ 	go func() {
+ 		if err := mdns.Serve(mdns.ServiceHAP, entries); err != nil {
+@@ -164,6 +194,11 @@ func hapHandler(w http.ResponseWriter, r *http.Request) {
+ 	srv := resolve(r.Host)
+ 	if srv == nil {
+ 		log.Error().Msg("[homekit] unknown host: " + r.Host)
++		http.NotFound(w, r)
++		return
++	}
++	if r.URL.Path == hap.PathPairSetup && srv.hap.Pin == "" {
++		http.Error(w, "A custom HomeKit PIN is required for pairing", http.StatusForbidden)
+ 		return
+ 	}
+ 	srv.Handle(w, r)
+diff --git a/internal/homekit/server.go b/internal/homekit/server.go
+index 86cfbc1..2a22c01 100644
+--- a/internal/homekit/server.go
++++ b/internal/homekit/server.go
+@@ -1,6 +1,7 @@
+ package homekit
+ 
+ import (
++	"bytes"
+ 	"crypto/ed25519"
+ 	"crypto/sha512"
+ 	"encoding/hex"
+@@ -12,8 +13,8 @@ import (
+ 	"net/http"
+ 	"net/url"
+ 	"slices"
+-	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+ 	"github.com/AlexxIT/go2rtc/internal/ffmpeg"
+@@ -36,15 +37,21 @@ type server struct {
+ 	pairings []string // pairings list
+ 	conns    []any
+ 	mu       sync.Mutex
++	setupMu  sync.Mutex
++	sessions map[*hap.Conn]string
+ 
+ 	accessory *hap.Accessory // HAP accessory
+-	consumer  *homekit.Consumer
++	pending   map[*hap.Conn]*homekit.Consumer
++	playbacks map[*homekit.Consumer]string
++	transfers map[*mediaTransfer]string
+ 	proxyURL  string
+ 	setupID   string
+ 	stream    string // stream name from YAML
+ }
+ 
+ func (s *server) MarshalJSON() ([]byte, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
+ 	v := struct {
+ 		Name       string `json:"name"`
+ 		DeviceID   string `json:"device_id"`
+@@ -58,7 +65,10 @@ func (s *server) MarshalJSON() ([]byte, error) {
+ 		DeviceID:   s.mdns.Info[hap.TXTDeviceID],
+ 		CategoryID: s.mdns.Info[hap.TXTCategory],
+ 		Paired:     len(s.pairings),
+-		Conns:      s.conns,
++		Conns:      slices.Clone(s.conns),
++	}
++	for consumer := range s.playbacks {
++		v.Conns = append(v.Conns, consumer)
+ 	}
+ 	if v.Paired == 0 {
+ 		v.SetupCode = s.hap.Pin
+@@ -68,6 +78,17 @@ func (s *server) MarshalJSON() ([]byte, error) {
+ }
+ 
+ func (s *server) Handle(w http.ResponseWriter, r *http.Request) {
++	if r.URL.Path == hap.PathPairSetup {
++		if !s.setupMu.TryLock() {
++			rejectSetup(w, 7) // busy
++			return
++		}
++		defer s.setupMu.Unlock()
++		if s.paired() {
++			rejectSetup(w, 6) // unavailable
++			return
++		}
++	}
+ 	conn, rw, err := w.(http.Hijacker).Hijack()
+ 	if err != nil {
+ 		return
+@@ -78,18 +99,24 @@ func (s *server) Handle(w http.ResponseWriter, r *http.Request) {
+ 	// Fix reading from Body after Hijack.
+ 	r.Body = io.NopCloser(rw)
+ 
+-	switch r.RequestURI {
++	switch r.URL.Path {
+ 	case hap.PathPairSetup:
+-		id, key, err := s.hap.PairSetup(r, rw)
++		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
++		_, _, err := s.hap.PairSetup(r, rw)
+ 		if err != nil {
+ 			log.Error().Err(err).Caller().Send()
+ 			return
+ 		}
+ 
+-		s.AddPair(id, key, hap.PermissionAdmin)
+-
+ 	case hap.PathPairVerify:
+-		id, key, err := s.hap.PairVerify(r, rw)
++		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
++		var verified []byte
++		hapServer := *s.hap
++		hapServer.GetClientPublic = func(id string) []byte {
++			verified = s.GetPair(id)
++			return verified
++		}
++		id, key, err := hapServer.PairVerify(r, rw)
+ 		if err != nil {
+ 			log.Debug().Err(err).Caller().Send()
+ 			return
+@@ -103,21 +130,24 @@ func (s *server) Handle(w http.ResponseWriter, r *http.Request) {
+ 			return
+ 		}
+ 
+-		s.AddConn(controller)
+-		defer s.DelConn(controller)
++		_ = conn.SetDeadline(time.Time{})
++		if !s.trackController(controller, id, verified) {
++			return
++		}
++		defer s.untrackController(controller)
+ 
+ 		var handler homekit.HandlerFunc
+ 
+ 		switch {
+ 		case s.accessory != nil:
+-			handler = homekit.ServerHandler(s)
++			handler = homekit.ServerHandler(s, s.pairingManager(controller, id), s.activeController)
+ 		case s.proxyURL != "":
+ 			client, err := hap.Dial(s.proxyURL)
+ 			if err != nil {
+ 				log.Error().Err(err).Caller().Send()
+ 				return
+ 			}
+-			handler = homekit.ProxyHandler(s, client.Conn)
++			handler = homekit.ProxyHandler(s, client.Conn, s.pairingManager(controller, id), s.activeController, s.trackTransfer)
+ 		}
+ 
+ 		// If your iPhone goes to sleep, it will be an EOF error.
+@@ -128,6 +158,77 @@ func (s *server) Handle(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
++func rejectSetup(w http.ResponseWriter, code byte) {
++	w.Header().Set("Content-Type", hap.MimeTLV8)
++	_, _ = w.Write([]byte{6, 1, hap.StateM2, 7, 1, code})
++}
++
++func (s *server) trackController(conn *hap.Conn, id string, verified []byte) bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	i := s.pairIndex(id)
++	if i < 0 || !bytes.Equal([]byte(parsePairing(s.pairings[i]).PublicKey), verified) {
++		return false
++	}
++	s.sessions[conn] = id
++	s.conns = append(s.conns, conn)
++	return true
++}
++
++func (s *server) untrackController(conn *hap.Conn) {
++	s.mu.Lock()
++	delete(s.sessions, conn)
++	delete(s.pending, conn)
++	s.mu.Unlock()
++	s.DelConn(conn)
++}
++
++type mediaTransfer struct {
++	stop func()
++}
++
++func (s *server) trackTransfer(conn net.Conn, stop func()) (func(), bool) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	controller, ok := conn.(*hap.Conn)
++	if !ok {
++		return nil, false
++	}
++	id, ok := s.sessions[controller]
++	if !ok {
++		return nil, false
++	}
++	transfer := &mediaTransfer{stop: stop}
++	if s.transfers == nil {
++		s.transfers = make(map[*mediaTransfer]string)
++	}
++	s.transfers[transfer] = id
++	return func() {
++		s.mu.Lock()
++		delete(s.transfers, transfer)
++		s.mu.Unlock()
++	}, true
++}
++
++func (s *server) activeController(conn net.Conn) bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	controller, ok := conn.(*hap.Conn)
++	_, active := s.sessions[controller]
++	return ok && active
++}
++
++func (s *server) pairingManager(conn *hap.Conn, id string) homekit.ManagePairings {
++	return func(cmd homekit.PairCommand) ([]homekit.Pairing, byte) {
++		s.mu.Lock()
++		defer s.mu.Unlock()
++		if registered, ok := s.sessions[conn]; !ok || registered != id {
++			return nil, 2
++		}
++		return s.managePairings(id, cmd)
++	}
++}
++
+ type logger struct {
+ 	v any
+ }
+@@ -160,19 +261,22 @@ func (s *server) DelConn(v any) {
+ 	s.mu.Unlock()
+ }
+ 
+-func (s *server) UpdateStatus() {
+-	// true status is important, or device may be offline in Apple Home
+-	if len(s.pairings) == 0 {
+-		s.mdns.Info[hap.TXTStatusFlags] = hap.StatusNotPaired
+-	} else {
+-		s.mdns.Info[hap.TXTStatusFlags] = hap.StatusPaired
++func (s *server) paired() bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return len(s.pairings) != 0
++}
++
++func (s *server) pairingTXT() string {
++	if s.paired() {
++		return hap.TXTStatusFlags + "=" + hap.StatusPaired
+ 	}
++	return hap.TXTStatusFlags + "=" + hap.StatusNotPaired
+ }
+ 
+ func (s *server) pairIndex(id string) int {
+-	id = "client_id=" + id
+ 	for i, pairing := range s.pairings {
+-		if strings.HasPrefix(pairing, id) {
++		if parsePairing(pairing).Identifier == id {
+ 			return i
+ 		}
+ 	}
+@@ -184,45 +288,110 @@ func (s *server) GetPair(id string) []byte {
+ 	defer s.mu.Unlock()
+ 
+ 	if i := s.pairIndex(id); i >= 0 {
+-		query, _ := url.ParseQuery(s.pairings[i])
+-		b, _ := hex.DecodeString(query.Get("client_public"))
+-		return b
++		key := []byte(parsePairing(s.pairings[i]).PublicKey)
++		if len(key) == ed25519.PublicKeySize {
++			return key
++		}
+ 	}
+ 	return nil
+ }
+ 
+-func (s *server) AddPair(id string, public []byte, permissions byte) {
+-	log.Debug().Str("stream", s.stream).Msgf("[homekit] add pair id=%s public=%x perm=%d", id, public, permissions)
+-
++func (s *server) saveFirstPairing(id string, public []byte) error {
+ 	s.mu.Lock()
+-	if s.pairIndex(id) < 0 {
+-		s.pairings = append(s.pairings, fmt.Sprintf(
+-			"client_id=%s&client_public=%x&permissions=%d", id, public, permissions,
+-		))
+-		s.UpdateStatus()
+-		s.PatchConfig()
++	defer s.mu.Unlock()
++	if len(s.pairings) != 0 || id == "" || len(public) != ed25519.PublicKeySize {
++		return errors.New("homekit: cannot save first pairing")
+ 	}
+-	s.mu.Unlock()
++	return s.savePairings([]string{encodePairing(id, string(public), hap.PermissionAdmin)}, "")
+ }
+ 
+-func (s *server) DelPair(id string) {
+-	log.Debug().Str("stream", s.stream).Msgf("[homekit] del pair id=%s", id)
+-
+-	s.mu.Lock()
+-	if i := s.pairIndex(id); i >= 0 {
+-		s.pairings = append(s.pairings[:i], s.pairings[i+1:]...)
+-		s.UpdateStatus()
+-		s.PatchConfig()
++func parsePairing(encoded string) homekit.Pairing {
++	query, _ := url.ParseQuery(encoded)
++	key, _ := hex.DecodeString(query.Get("client_public"))
++	permissions := byte(hap.PermissionUser)
++	if query.Get("permissions") == "1" {
++		permissions = hap.PermissionAdmin
+ 	}
+-	s.mu.Unlock()
++	return homekit.Pairing{Identifier: query.Get("client_id"), PublicKey: string(key), Permissions: permissions}
+ }
+ 
+-func (s *server) PatchConfig() {
+-	if err := app.PatchConfig([]string{"homekit", s.stream, "pairings"}, s.pairings); err != nil {
+-		log.Error().Err(err).Msgf(
+-			"[homekit] can't save %s pairings=%v", s.stream, s.pairings,
+-		)
++func encodePairing(id, public string, permissions byte) string {
++	return fmt.Sprintf("client_id=%s&client_public=%x&permissions=%d", url.QueryEscape(id), public, permissions)
++}
++
++func (s *server) managePairings(controller string, cmd homekit.PairCommand) ([]homekit.Pairing, byte) {
++	if i := s.pairIndex(controller); i < 0 || parsePairing(s.pairings[i]).Permissions != hap.PermissionAdmin {
++		return nil, 2 // HAP authentication error
+ 	}
++	next := slices.Clone(s.pairings)
++	index := s.pairIndex(cmd.Identifier)
++	switch cmd.Method {
++	case hap.MethodListPairings:
++		items := make([]homekit.Pairing, 0, len(next))
++		for _, pairing := range next {
++			items = append(items, parsePairing(pairing))
++		}
++		return items, 0
++	case hap.MethodAddPairing:
++		if cmd.Identifier == "" || len(cmd.PublicKey) != ed25519.PublicKeySize || cmd.Permissions > hap.PermissionAdmin {
++			return nil, 1
++		}
++		item := encodePairing(cmd.Identifier, cmd.PublicKey, cmd.Permissions)
++		if index < 0 {
++			next = append(next, item)
++		} else {
++			if parsePairing(next[index]).PublicKey != cmd.PublicKey {
++				return nil, 1
++			}
++			next[index] = item
++		}
++	case hap.MethodDeletePairing:
++		if index < 0 {
++			return nil, 0
++		}
++		next = slices.Delete(next, index, index+1)
++	default:
++		return nil, 1
++	}
++	if !slices.ContainsFunc(next, func(item string) bool { return parsePairing(item).Permissions == hap.PermissionAdmin }) {
++		next = []string{}
++	}
++	if err := s.savePairings(next, controller); err != nil {
++		log.Error().Err(err).Msg("[homekit] cannot save pairings")
++		return nil, 1
++	}
++	return nil, 0
++}
++
++func (s *server) savePairings(next []string, controller string) error {
++	if err := app.PatchConfig([]string{"homekit", s.stream, "pairings"}, next); err != nil {
++		return err
++	}
++	s.pairings = next
++	for conn, id := range s.sessions {
++		if s.pairIndex(id) < 0 {
++			delete(s.sessions, conn)
++			delete(s.pending, conn)
++			if id == controller {
++				_ = conn.SetDeadline(time.Now().Add(time.Second))
++			} else {
++				_ = conn.Close()
++			}
++		}
++	}
++	for consumer, id := range s.playbacks {
++		if s.pairIndex(id) < 0 {
++			_ = consumer.Stop()
++			delete(s.playbacks, consumer)
++		}
++	}
++	for transfer, id := range s.transfers {
++		if s.pairIndex(id) < 0 {
++			transfer.stop()
++			delete(s.transfers, transfer)
++		}
++	}
++	return nil
+ }
+ 
+ func (s *server) GetAccessories(_ net.Conn) []*hap.Accessory {
+@@ -240,12 +409,16 @@ func (s *server) GetCharacteristic(conn net.Conn, aid uint8, iid uint64) any {
+ 
+ 	switch char.Type {
+ 	case camera.TypeSetupEndpoints:
+-		consumer := s.consumer
++		controller, _ := conn.(*hap.Conn)
++		s.mu.Lock()
++		consumer := s.pending[controller]
+ 		if consumer == nil {
++			s.mu.Unlock()
+ 			return nil
+ 		}
+ 
+ 		answer := consumer.GetAnswer()
++		s.mu.Unlock()
+ 		v, err := tlv8.MarshalBase64(answer)
+ 		if err != nil {
+ 			return nil
+@@ -258,8 +431,12 @@ func (s *server) GetCharacteristic(conn net.Conn, aid uint8, iid uint64) any {
+ }
+ 
+ func (s *server) SetCharacteristic(conn net.Conn, aid uint8, iid uint64, value any) {
+-	log.Trace().Str("stream", s.stream).Msgf("[homekit] set char aid=%d iid=0x%x value=%v", aid, iid, value)
++	log.Trace().Str("stream", s.stream).Msgf("[homekit] set char aid=%d iid=0x%x", aid, iid)
+ 
++	controller, ok := conn.(*hap.Conn)
++	if !ok {
++		return
++	}
+ 	char := s.accessory.GetCharacterByID(iid)
+ 	if char == nil {
+ 		log.Warn().Msgf("[homekit] set unknown characteristic: %d", iid)
+@@ -268,6 +445,9 @@ func (s *server) SetCharacteristic(conn net.Conn, aid uint8, iid uint64, value a
+ 
+ 	switch char.Type {
+ 	case camera.TypeSetupEndpoints:
++		if srtp2.Server == nil {
++			return
++		}
+ 		var offer camera.SetupEndpointsRequest
+ 		if err := tlv8.UnmarshalBase64(value, &offer); err != nil {
+ 			return
+@@ -275,7 +455,14 @@ func (s *server) SetCharacteristic(conn net.Conn, aid uint8, iid uint64, value a
+ 
+ 		consumer := homekit.NewConsumer(conn, srtp2.Server)
+ 		consumer.SetOffer(&offer)
+-		s.consumer = consumer
++		s.mu.Lock()
++		if _, ok := s.sessions[controller]; ok {
++			if s.pending == nil {
++				s.pending = make(map[*hap.Conn]*homekit.Consumer)
++			}
++			s.pending[controller] = consumer
++		}
++		s.mu.Unlock()
+ 
+ 	case camera.TypeSelectedStreamConfiguration:
+ 		var conf camera.SelectedStreamConfiguration
+@@ -287,43 +474,59 @@ func (s *server) SetCharacteristic(conn net.Conn, aid uint8, iid uint64, value a
+ 
+ 		switch conf.Control.Command {
+ 		case camera.SessionCommandEnd:
+-			for _, consumer := range s.conns {
+-				if consumer, ok := consumer.(*homekit.Consumer); ok {
+-					if consumer.SessionID() == conf.Control.SessionID {
+-						_ = consumer.Stop()
+-						return
+-					}
+-				}
+-			}
++			s.stopPlayback(controller, conf.Control.SessionID)
+ 
+ 		case camera.SessionCommandStart:
+-			consumer := s.consumer
+-			if consumer == nil {
+-				return
+-			}
+-
+-			if !consumer.SetConfig(&conf) {
+-				log.Warn().Msgf("[homekit] wrong config")
+-				return
+-			}
+-
+-			s.AddConn(consumer)
+-
+-			stream := streams.Get(s.stream)
+-			if err := stream.AddConsumer(consumer); err != nil {
+-				return
+-			}
+-
+-			go func() {
+-				_, _ = consumer.WriteTo(nil)
+-				stream.RemoveConsumer(consumer)
+-
+-				s.DelConn(consumer)
+-			}()
++			s.startPlayback(controller, &conf)
+ 		}
+ 	}
+ }
+ 
++func (s *server) stopPlayback(controller *hap.Conn, session string) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if id, ok := s.sessions[controller]; ok {
++		for consumer, owner := range s.playbacks {
++			if owner == id && consumer.SessionID() == session {
++				_ = consumer.Stop()
++				delete(s.playbacks, consumer)
++			}
++		}
++	}
++}
++
++func (s *server) startPlayback(controller *hap.Conn, conf *camera.SelectedStreamConfiguration) {
++	s.mu.Lock()
++	id, active := s.sessions[controller]
++	consumer := s.pending[controller]
++	if !active || consumer == nil || !consumer.SetConfig(conf) {
++		s.mu.Unlock()
++		return
++	}
++	delete(s.pending, controller)
++	if s.playbacks == nil {
++		s.playbacks = make(map[*homekit.Consumer]string)
++	}
++	s.playbacks[consumer] = id
++	s.mu.Unlock()
++
++	stream := streams.Get(s.stream)
++	if stream == nil || stream.AddConsumer(consumer) != nil {
++		_ = consumer.Stop()
++		s.mu.Lock()
++		delete(s.playbacks, consumer)
++		s.mu.Unlock()
++		return
++	}
++	go func() {
++		_, _ = consumer.WriteTo(nil)
++		stream.RemoveConsumer(consumer)
++		s.mu.Lock()
++		delete(s.playbacks, consumer)
++		s.mu.Unlock()
++	}()
++}
++
+ func (s *server) GetImage(conn net.Conn, width, height int) []byte {
+ 	log.Trace().Str("stream", s.stream).Msgf("[homekit] get image width=%d height=%d", width, height)
+ 
+@@ -372,18 +575,30 @@ func calcDeviceID(deviceID, seed string) string {
+ 	return fmt.Sprintf("%02X:%02X:%02X:%02X:%02X:%02X", b[32], b[34], b[36], b[38], b[40], b[42])
+ }
+ 
+-func calcDevicePrivate(private, seed string) []byte {
+-	if private != "" {
+-		// 1. Decode private from HEX string
+-		if b, _ := hex.DecodeString(private); len(b) == ed25519.PrivateKeySize {
+-			// 2. Return if OK
+-			return b
++func devicePrivate(configured, stream string, paired bool, persist func([]byte) error) ([]byte, error) {
++	if configured != "" {
++		key, err := hex.DecodeString(configured)
++		if err != nil || len(key) != ed25519.PrivateKeySize ||
++			!bytes.Equal(key, ed25519.NewKeyFromSeed(key[:ed25519.SeedSize])) {
++			return nil, errors.New("homekit: supply a valid private Ed25519 key or migrate and pair again")
+ 		}
+-		// 3. Use private as seed if not zero
+-		seed = private
++		legacy := sha512.Sum512([]byte(stream))
++		if bytes.Equal(key, ed25519.NewKeyFromSeed(legacy[:ed25519.SeedSize])) {
++			return nil, errors.New("homekit: predictable legacy key requires fresh pairing")
++		}
++		return key, nil
+ 	}
+-	b := sha512.Sum512([]byte(seed))
+-	return ed25519.NewKeyFromSeed(b[:ed25519.SeedSize])
++	if paired {
++		return nil, errors.New("homekit: paired export without a private key requires fresh pairing")
++	}
++	_, key, err := ed25519.GenerateKey(nil)
++	if err != nil {
++		return nil, err
++	}
++	if err = persist(key); err != nil {
++		return nil, err
++	}
++	return key, nil
+ }
+ 
+ func calcSetupID(seed string) string {
+diff --git a/internal/ngrok/ngrok.go b/internal/ngrok/ngrok.go
+index 28b5564..1a8f4ee 100644
+--- a/internal/ngrok/ngrok.go
++++ b/internal/ngrok/ngrok.go
+@@ -20,7 +20,7 @@ func Init() {
+ 
+ 	app.LoadConfig(&cfg)
+ 
+-	if cfg.Mod.Cmd == "" {
++	if cfg.Mod.Cmd == "" || !app.HALAN {
+ 		return
+ 	}
+ 
+diff --git a/internal/pinggy/pinggy.go b/internal/pinggy/pinggy.go
+index 2e7258e..64a3616 100644
+--- a/internal/pinggy/pinggy.go
++++ b/internal/pinggy/pinggy.go
+@@ -17,7 +17,7 @@ func Init() {
+ 
+ 	app.LoadConfig(&cfg)
+ 
+-	if cfg.Mod.Tunnel == "" {
++	if cfg.Mod.Tunnel == "" || !app.HALAN {
+ 		return
+ 	}
+ 
+diff --git a/internal/rtmp/rtmp.go b/internal/rtmp/rtmp.go
+index b3d7f93..d7fd42a 100644
+--- a/internal/rtmp/rtmp.go
++++ b/internal/rtmp/rtmp.go
+@@ -36,7 +36,7 @@ func Init() {
+ 	streams.HandleConsumerFunc("rtmps", streamsConsumerHandle)
+ 	streams.HandleConsumerFunc("rtmpx", streamsConsumerHandle)
+ 
+-	address := conf.Mod.Listen
++	address := app.HAMediaListen(conf.Mod.Listen)
+ 	if address == "" {
+ 		return
+ 	}
+diff --git a/internal/rtsp/rtsp.go b/internal/rtsp/rtsp.go
+index 1f2c06c..6322b67 100644
+--- a/internal/rtsp/rtsp.go
++++ b/internal/rtsp/rtsp.go
+@@ -31,6 +31,10 @@ func Init() {
+ 	conf.Mod.DefaultQuery = "video&audio"
+ 
+ 	app.LoadConfig(&conf)
++	conf.Mod.Listen = app.HAMediaListen(conf.Mod.Listen)
++	if app.HALAN {
++		conf.Mod.Username, conf.Mod.Password = app.HARTSPUser, app.HARTSPPass
++	}
+ 	app.Info["rtsp"] = conf.Mod
+ 
+ 	log = app.GetLogger("rtsp")
+diff --git a/internal/srtp/srtp.go b/internal/srtp/srtp.go
+index 2cf7b6e..15da0b9 100644
+--- a/internal/srtp/srtp.go
++++ b/internal/srtp/srtp.go
+@@ -17,6 +17,7 @@ func Init() {
+ 
+ 	// load config from YAML
+ 	app.LoadConfig(&cfg)
++	cfg.Mod.Listen = app.HAMediaListen(cfg.Mod.Listen)
+ 
+ 	if cfg.Mod.Listen == "" {
+ 		return
+diff --git a/internal/webrtc/webrtc.go b/internal/webrtc/webrtc.go
+index 90d4f79..676dc62 100644
+--- a/internal/webrtc/webrtc.go
++++ b/internal/webrtc/webrtc.go
+@@ -35,6 +35,11 @@ func Init() {
+ 	log = app.GetLogger("webrtc")
+ 
+ 	filters = cfg.Mod.Filters
++	if !app.HALAN {
++		filters = webrtc.Filters{Loopback: true, IPs: []string{"127.0.0.1"}}
++		// Avoid external passive ICE candidates even if the persistent file supplies them.
++		cfg.Mod.Candidates = nil
++	}
+ 
+ 	if log.Debug().Enabled() {
+ 		itfs, _ := net.Interfaces()
+@@ -45,6 +50,7 @@ func Init() {
+ 	}
+ 
+ 	address, network, _ := strings.Cut(cfg.Mod.Listen, "/")
++	address = app.HAMediaListen(address)
+ 	for _, candidate := range cfg.Mod.Candidates {
+ 		AddCandidate(network, candidate)
+ 
+@@ -89,12 +95,20 @@ func Init() {
+ 		SDPSemantics: pion.SDPSemanticsUnifiedPlanWithFallback,
+ 	}
+ 
++	serverConf := pionConf
++	if !app.HALAN {
++		serverConf.ICEServers = nil
++	}
++
+ 	PeerConnection = func(active bool) (*pion.PeerConnection, error) {
+ 		// active - client, passive - server
+ 		if active {
+ 			return clientAPI.NewPeerConnection(pionConf)
+ 		} else {
+-			return serverAPI.NewPeerConnection(pionConf)
++			if address == "" && !app.HALAN {
++				return nil, errors.New("passive WebRTC listener disabled")
++			}
++			return serverAPI.NewPeerConnection(serverConf)
+ 		}
+ 	}
+ 
+@@ -161,7 +175,7 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
+ 
+ 	// create new PeerConnection instance
+ 	var pc *pion.PeerConnection
+-	if offer.ICEServers == nil {
++	if !app.HALAN || offer.ICEServers == nil {
+ 		pc, err = PeerConnection(false)
+ 	} else {
+ 		pc, err = serverAPI.NewPeerConnection(pion.Configuration{ICEServers: offer.ICEServers})
+diff --git a/internal/webtorrent/init.go b/internal/webtorrent/init.go
+index b1c25c7..bc6e839 100644
+--- a/internal/webtorrent/init.go
++++ b/internal/webtorrent/init.go
+@@ -62,6 +62,10 @@ func Init() {
+ 		})
+ 	}
+ 
++	if !app.HALAN {
++		return
++	}
++
+ 	for name, share := range cfg.Mod.Shares {
+ 		if len(name) < 8 {
+ 			log.Warn().Str("name", name).Msgf("min share name len - 8 symbols")
+@@ -121,6 +125,10 @@ func apiHandle(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 
+ 	case "POST":
++		if !app.HALAN {
++			http.Error(w, "Sharing requires LAN streaming", http.StatusForbidden)
++			return
++		}
+ 		// check if share already exist
+ 		if ok {
+ 			http.Error(w, "", http.StatusBadRequest)
+diff --git a/internal/wyoming/wyoming.go b/internal/wyoming/wyoming.go
+index 065275c..d28a488 100644
+--- a/internal/wyoming/wyoming.go
++++ b/internal/wyoming/wyoming.go
+@@ -66,7 +66,9 @@ func Init() {
+ 				log.Error().Msgf("[wyoming] "+format, v...)
+ 			},
+ 		}
+-		go serve(srv, cfg.Mode, cfg.Listen)
++		if address := app.HAMediaListen(cfg.Listen); address != "" {
++			go serve(srv, cfg.Mode, address)
++		}
+ 	}
+ }
+ 
+@@ -76,6 +78,7 @@ func serve(srv *wyoming.Server, mode, address string) {
+ 	ln, err := net.Listen("tcp", address)
+ 	if err != nil {
+ 		log.Warn().Err(err).Msgf("[wyoming] listen")
++		return
+ 	}
+ 
+ 	for {
+diff --git a/pkg/core/track.go b/pkg/core/track.go
+index f363a9f..5c89e4b 100644
+--- a/pkg/core/track.go
++++ b/pkg/core/track.go
+@@ -27,6 +27,8 @@ func NewReceiver(media *Media, codec *Codec) *Receiver {
+ 		Media: media,
+ 	}
+ 	r.Input = func(packet *Packet) {
++		r.mu.Lock()
++		defer r.mu.Unlock()
+ 		r.Bytes += len(packet.Payload)
+ 		r.Packets++
+ 		for _, child := range r.childs {
+diff --git a/pkg/hap/server.go b/pkg/hap/server.go
+index a992528..1f0e001 100644
+--- a/pkg/hap/server.go
++++ b/pkg/hap/server.go
+@@ -2,9 +2,11 @@ package hap
+ 
+ import (
+ 	"bufio"
++	"bytes"
+ 	"crypto/sha512"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"net/http"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/hap/chacha20poly1305"
+@@ -22,6 +24,52 @@ type Server struct {
+ 
+ 	// GetClientPublic may be nil, so client validation will be disabled
+ 	GetClientPublic func(id string) []byte
++	SavePairing     func(id string, public []byte) error
++}
++
++const maxHandshakeHeader = 8 * 1024
++
++func readHandshakeRequest(reader *bufio.Reader) (*http.Request, error) {
++	var header []byte
++	var continued bool
++	for {
++		line, err := reader.ReadSlice('\n')
++		if len(header)+len(line) > maxHandshakeHeader {
++			return nil, errors.New("hap: handshake headers too large")
++		}
++		header = append(header, line...)
++		if err == bufio.ErrBufferFull {
++			continued = true
++			continue
++		}
++		if err != nil {
++			return nil, err
++		}
++		if !continued && (bytes.Equal(line, []byte("\r\n")) || bytes.Equal(line, []byte("\n"))) {
++			break
++		}
++		continued = false
++	}
++
++	// Keep the body and any following encrypted message in the original reader.
++	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(header)))
++	if err != nil {
++		return nil, err
++	}
++	if req.ContentLength > 0 && len(req.TransferEncoding) == 0 {
++		req.Body = io.NopCloser(io.LimitReader(reader, req.ContentLength))
++	}
++	return req, nil
++}
++
++func readHandshake(req *http.Request, path string, value any) error {
++	// Covers SRP public keys/proofs and the encrypted setup/verify TLVs.
++	const maxHandshake = 1024
++	if req.Method != http.MethodPost || req.URL.Path != path ||
++		req.ContentLength <= 0 || req.ContentLength > maxHandshake || len(req.TransferEncoding) != 0 {
++		return errors.New("hap: invalid handshake request")
++	}
++	return tlv8.UnmarshalReader(req.Body, req.ContentLength, value)
+ }
+ 
+ func (s *Server) ServerPublic() []byte {
+@@ -42,7 +90,7 @@ func (s *Server) PairSetup(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 		Method byte   `tlv8:"0"`
+ 		Flags  uint32 `tlv8:"19"`
+ 	}
+-	if err = tlv8.UnmarshalReader(req.Body, req.ContentLength, &plainM1); err != nil {
++	if err = readHandshake(req, PathPairSetup, &plainM1); err != nil {
+ 		return
+ 	}
+ 	if plainM1.State != StateM1 {
+@@ -86,7 +134,7 @@ func (s *Server) PairSetup(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 	}
+ 
+ 	// STEP 3. Request from iPhone
+-	if req, err = http.ReadRequest(rw.Reader); err != nil {
++	if req, err = readHandshakeRequest(rw.Reader); err != nil {
+ 		return
+ 	}
+ 
+@@ -95,7 +143,7 @@ func (s *Server) PairSetup(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 		PublicKey string `tlv8:"3"`
+ 		Proof     string `tlv8:"4"`
+ 	}
+-	if err = tlv8.UnmarshalReader(req.Body, req.ContentLength, &plainM3); err != nil {
++	if err = readHandshake(req, PathPairSetup, &plainM3); err != nil {
+ 		return
+ 	}
+ 	if plainM3.State != StateM3 {
+@@ -132,14 +180,14 @@ func (s *Server) PairSetup(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 	}
+ 
+ 	// STEP 5. Request from iPhone
+-	if req, err = http.ReadRequest(rw.Reader); err != nil {
++	if req, err = readHandshakeRequest(rw.Reader); err != nil {
+ 		return
+ 	}
+ 	var cipherM5 struct {
+ 		State         byte   `tlv8:"6"`
+ 		EncryptedData string `tlv8:"5"`
+ 	}
+-	if err = tlv8.UnmarshalReader(req.Body, req.ContentLength, &cipherM5); err != nil {
++	if err = readHandshake(req, PathPairSetup, &cipherM5); err != nil {
+ 		return
+ 	}
+ 	if cipherM5.State != StateM5 {
+@@ -227,6 +275,11 @@ func (s *Server) PairSetup(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 	if body, err = tlv8.Marshal(cipherM6); err != nil {
+ 		return
+ 	}
++	if s.SavePairing != nil {
++		if err = s.SavePairing(plainM5.Identifier, []byte(plainM5.PublicKey)); err != nil {
++			return
++		}
++	}
+ 	if err = WriteResponse(rw.Writer, http.StatusOK, MimeTLV8, body); err != nil {
+ 		return
+ 	}
+@@ -243,7 +296,7 @@ func (s *Server) PairVerify(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 		State     byte   `tlv8:"6"`
+ 		PublicKey string `tlv8:"3"`
+ 	}
+-	if err = tlv8.UnmarshalReader(req.Body, req.ContentLength, &plainM1); err != nil {
++	if err = readHandshake(req, PathPairVerify, &plainM1); err != nil {
+ 		return
+ 	}
+ 	if plainM1.State != StateM1 {
+@@ -306,7 +359,7 @@ func (s *Server) PairVerify(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 	}
+ 
+ 	// STEP M3. Request from iPhone
+-	if req, err = http.ReadRequest(rw.Reader); err != nil {
++	if req, err = readHandshakeRequest(rw.Reader); err != nil {
+ 		return
+ 	}
+ 
+@@ -314,7 +367,7 @@ func (s *Server) PairVerify(req *http.Request, rw *bufio.ReadWriter) (id string,
+ 		State         byte   `tlv8:"6"`
+ 		EncryptedData string `tlv8:"5"`
+ 	}
+-	if err = tlv8.UnmarshalReader(req.Body, req.ContentLength, &cipherM3); err != nil {
++	if err = readHandshake(req, PathPairVerify, &cipherM3); err != nil {
+ 		return
+ 	}
+ 	if cipherM3.State != StateM3 {
+diff --git a/pkg/hass/api.go b/pkg/hass/api.go
+index 1dcedbb..07bd825 100644
+--- a/pkg/hass/api.go
++++ b/pkg/hass/api.go
+@@ -3,6 +3,9 @@ package hass
+ import (
+ 	"errors"
+ 	"os"
++	"slices"
++	"strings"
++	"time"
+ 
+ 	"github.com/gorilla/websocket"
+ )
+@@ -18,10 +21,12 @@ func NewAPI(url, token string) (*API, error) {
+ 	}
+ 
+ 	api := &API{ws: ws}
++	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+ 	if err = api.Auth(token); err != nil {
+ 		_ = ws.Close()
+ 		return nil, err
+ 	}
++	_ = ws.SetReadDeadline(time.Time{})
+ 
+ 	return api, nil
+ }
+@@ -54,30 +59,91 @@ func (a *API) Close() error {
+ 	return a.ws.Close()
+ }
+ 
+-func (a *API) ExchangeSDP(entityID, offer string) (string, error) {
++func (a *API) ExchangeSDP(entityID, offer string, answer, candidate func(string) error) (bool, error) {
++	_ = a.ws.SetReadDeadline(time.Now().Add(20 * time.Second))
++	defer a.ws.SetReadDeadline(time.Time{})
+ 	var msg = map[string]any{
+ 		"id":        1,
+-		"type":      "camera/web_rtc_offer",
++		"type":      "camera/webrtc/offer",
+ 		"entity_id": entityID,
+ 		"offer":     offer,
+ 	}
+ 	if err := a.ws.WriteJSON(msg); err != nil {
+-		return "", err
++		return false, err
+ 	}
+ 
+-	var res ResponseOffer
+-	if err := a.ws.ReadJSON(&res); err != nil {
+-		return "", err
++	var pending []string
++	for {
++		var res ResponseOffer
++		if err := a.ws.ReadJSON(&res); err != nil {
++			return false, err
++		}
++		if res.ID != 1 {
++			continue
++		}
++		switch {
++		case res.Type == "result" && !res.Success:
++			if res.Error.Code != "unknown_command" || msg["type"] == "camera/web_rtc_offer" {
++				return false, errors.New("hass: WebRTC offer rejected")
++			}
++			msg["id"], msg["type"] = 2, "camera/web_rtc_offer"
++			if err := a.ws.WriteJSON(msg); err != nil {
++				return false, err
++			}
++			res = ResponseOffer{}
++			if err := a.ws.ReadJSON(&res); err != nil {
++				return false, err
++			}
++			if res.ID != 2 || res.Type != "result" || !res.Success || res.Result.Answer == "" {
++				return false, errors.New("hass: legacy WebRTC offer rejected")
++			}
++			return false, answer(res.Result.Answer)
++		case res.Type == "event" && res.Event.Type == "error":
++			return false, errors.New("hass: WebRTC negotiation failed")
++		case res.Type == "event" && res.Event.Type == "candidate":
++			if len(pending) >= 256 {
++				return false, errors.New("hass: too many ICE candidates before answer")
++			}
++			pending = append(pending, res.Event.Candidate.Candidate)
++		case res.Type == "event" && res.Event.Type == "answer":
++			if err := answer(res.Event.Answer); err != nil {
++				return false, err
++			}
++			for _, value := range pending {
++				if err := candidate(value); err != nil {
++					return false, err
++				}
++			}
++			return true, nil
++		}
+ 	}
++}
+ 
+-	if res.Type != "result" || !res.Success {
+-		return "", errors.New("hass: wrong response")
++// ReadCandidates keeps the Core subscription alive until the media connection stops.
++func (a *API) ReadCandidates(candidate func(string) error) error {
++	for {
++		var res ResponseOffer
++		if err := a.ws.ReadJSON(&res); err != nil {
++			return err
++		}
++		if res.ID != 1 || res.Type != "event" {
++			continue
++		}
++		switch res.Event.Type {
++		case "error":
++			return errors.New("hass: WebRTC session failed")
++		case "candidate":
++			if err := candidate(res.Event.Candidate.Candidate); err != nil {
++				return err
++			}
++		}
+ 	}
+-
+-	return res.Result.Answer, nil
+ }
+ 
+ func (a *API) GetWebRTCEntities() (map[string]string, error) {
++	deadline := time.Now().Add(12 * time.Second)
++	_ = a.ws.SetReadDeadline(deadline)
++	_ = a.ws.SetWriteDeadline(deadline)
+ 	s := `{"id":1,"type":"get_states"}`
+ 	if err := a.ws.WriteMessage(websocket.TextMessage, []byte(s)); err != nil {
+ 		return nil, err
+@@ -87,15 +153,57 @@ func (a *API) GetWebRTCEntities() (map[string]string, error) {
+ 	if err := a.ws.ReadJSON(&res); err != nil {
+ 		return nil, err
+ 	}
+-	if res.Type != "result" || !res.Success {
++	if res.ID != 1 || res.Type != "result" || !res.Success {
+ 		return nil, errors.New("hass: wrong response")
+ 	}
+ 
+ 	entities := map[string]string{}
+ 
+-	for _, entity := range res.Result {
+-		if entity.Attributes.FrontendStreamType == "web_rtc" {
+-			entities[entity.Attributes.FriendlyName] = entity.EntityId
++	legacy := false
++	for index, entity := range res.Result {
++		if !strings.HasPrefix(entity.EntityID, "camera.") {
++			continue
++		}
++		supported := entity.Attributes.FrontendStreamType == "web_rtc"
++		if !legacy {
++			id := index + 2
++			msg := map[string]any{"id": id, "type": "camera/capabilities", "entity_id": entity.EntityID}
++			if err := a.ws.WriteJSON(msg); err != nil {
++				return nil, err
++			}
++			var capabilities struct {
++				ID      int    `json:"id"`
++				Type    string `json:"type"`
++				Success bool   `json:"success"`
++				Result  struct {
++					StreamTypes []string `json:"frontend_stream_types"`
++				} `json:"result"`
++				Error struct {
++					Code string `json:"code"`
++				} `json:"error"`
++			}
++			if err := a.ws.ReadJSON(&capabilities); err != nil {
++				return nil, err
++			}
++			switch {
++			case capabilities.ID != id || capabilities.Type != "result":
++				return nil, errors.New("hass: unexpected camera capabilities response")
++			case capabilities.Success:
++				supported = slices.Contains(capabilities.Result.StreamTypes, "web_rtc")
++			case capabilities.Error.Code == "unknown_command":
++				legacy = true
++			case capabilities.Error.Code == "not_found":
++				continue
++			default:
++				return nil, errors.New("hass: camera capabilities lookup failed")
++			}
++		}
++		if supported {
++			name := entity.Attributes.FriendlyName
++			if name == "" {
++				name = entity.EntityID
++			}
++			entities[name] = entity.EntityID
+ 		}
+ 	}
+ 
+@@ -107,12 +215,11 @@ type ResponseAuth struct {
+ }
+ 
+ type ResponseStates struct {
+-	//Id      int    `json:"id"`
++	ID      int    `json:"id"`
+ 	Type    string `json:"type"`
+ 	Success bool   `json:"success"`
+ 	Result  []struct {
+-		EntityId string `json:"entity_id"`
+-		//State      string `json:"state"`
++		EntityID   string `json:"entity_id"`
+ 		Attributes struct {
+ 			//ModelName          string `json:"model_name"`
+ 			//Brand              string `json:"brand"`
+@@ -131,12 +238,22 @@ type ResponseStates struct {
+ }
+ 
+ type ResponseOffer struct {
+-	//Id      int    `json:"id"`
++	ID      int    `json:"id"`
+ 	Type    string `json:"type"`
+ 	Success bool   `json:"success"`
+ 	Result  struct {
+ 		Answer string `json:"answer"`
+ 	} `json:"result"`
++	Error struct {
++		Code string `json:"code"`
++	} `json:"error"`
++	Event struct {
++		Type      string `json:"type"`
++		Answer    string `json:"answer"`
++		Candidate struct {
++			Candidate string `json:"candidate"`
++		} `json:"candidate"`
++	} `json:"event"`
+ }
+ 
+ func SupervisorToken() string {
+diff --git a/pkg/hass/client.go b/pkg/hass/client.go
+index a9ea026..c00a808 100644
+--- a/pkg/hass/client.go
++++ b/pkg/hass/client.go
+@@ -10,10 +10,11 @@ import (
+ )
+ 
+ type Client struct {
+-	conn *webrtc.Conn
++	conn    *webrtc.Conn
++	hassAPI *API
+ }
+ 
+-func NewClient(rawURL string) (*Client, error) {
++func NewClient(rawURL string) (client *Client, err error) {
+ 	u, err := url.Parse(rawURL)
+ 	if err != nil {
+ 		return nil, err
+@@ -46,7 +47,12 @@ func NewClient(rawURL string) (*Client, error) {
+ 		return nil, err
+ 	}
+ 
+-	defer hassAPI.Close()
++	keepSubscription := false
++	defer func() {
++		if !keepSubscription {
++			_ = hassAPI.Close()
++		}
++	}()
+ 
+ 	// 2. Create WebRTC client
+ 	rtcAPI, err := webrtc.NewAPI()
+@@ -61,6 +67,11 @@ func NewClient(rawURL string) (*Client, error) {
+ 	}
+ 
+ 	conn := webrtc.NewConn(pc)
++	defer func() {
++		if client == nil {
++			_ = conn.Close()
++		}
++	}()
+ 	conn.FormatName = "hass/webrtc"
+ 	conn.Mode = core.ModeActiveProducer
+ 	conn.Protocol = "ws"
+@@ -80,17 +91,16 @@ func NewClient(rawURL string) (*Client, error) {
+ 	}
+ 
+ 	// 4. Exchange SDP via Hass
+-	answer, err := hassAPI.ExchangeSDP(entityID, offer)
++	subscription, err := hassAPI.ExchangeSDP(entityID, offer, conn.SetAnswer, conn.AddCandidate)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-
+-	// 5. Set answer with remote medias
+-	if err = conn.SetAnswer(answer); err != nil {
+-		return nil, err
++	client = &Client{conn: conn}
++	if subscription {
++		client.hassAPI = hassAPI
++		keepSubscription = true
+ 	}
+-
+-	return &Client{conn: conn}, nil
++	return client, nil
+ }
+ 
+ func (c *Client) GetMedias() []*core.Media {
+@@ -106,11 +116,21 @@ func (c *Client) AddTrack(media *core.Media, codec *core.Codec, track *core.Rece
+ }
+ 
+ func (c *Client) Start() error {
++	if c.hassAPI != nil {
++		defer c.hassAPI.Close()
++		go func() {
++			_ = c.hassAPI.ReadCandidates(c.conn.AddCandidate)
++			_ = c.conn.Close()
++		}()
++	}
+ 	return c.conn.Start()
+ }
+ 
+ func (c *Client) Stop() error {
+-	return c.conn.Stop()
++	if c.hassAPI != nil {
++		_ = c.hassAPI.Close()
++	}
++	return c.conn.Close()
+ }
+ 
+ func (c *Client) MarshalJSON() ([]byte, error) {
+diff --git a/pkg/homekit/consumer.go b/pkg/homekit/consumer.go
+index 535d47e..057a319 100644
+--- a/pkg/homekit/consumer.go
++++ b/pkg/homekit/consumer.go
+@@ -1,10 +1,12 @@
+ package homekit
+ 
+ import (
++	"encoding/json"
+ 	"fmt"
+ 	"io"
+ 	"math/rand"
+ 	"net"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+@@ -21,6 +23,10 @@ type Consumer struct {
+ 	srtp *srtp.Server
+ 
+ 	deadline *time.Timer
++	mu       sync.Mutex
++	stopped  chan struct{}
++	closed   bool
++	started  bool
+ 
+ 	sessionID    string
+ 	videoSession *srtp.Session
+@@ -53,8 +59,9 @@ func NewConsumer(conn net.Conn, server *srtp.Server) *Consumer {
+ 			RemoteAddr: conn.RemoteAddr().String(),
+ 			Medias:     medias,
+ 		},
+-		conn: conn,
+-		srtp: server,
++		conn:    conn,
++		srtp:    server,
++		stopped: make(chan struct{}),
+ 	}
+ }
+ 
+@@ -62,6 +69,12 @@ func (c *Consumer) SessionID() string {
+ 	return c.sessionID
+ }
+ 
++func (c *Consumer) MarshalJSON() ([]byte, error) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return json.Marshal(&c.Connection)
++}
++
+ func (c *Consumer) SetOffer(offer *camera.SetupEndpointsRequest) {
+ 	c.sessionID = offer.SessionID
+ 	c.videoSession = &srtp.Session{
+@@ -83,8 +96,12 @@ func (c *Consumer) SetOffer(offer *camera.SetupEndpointsRequest) {
+ }
+ 
+ func (c *Consumer) GetAnswer() *camera.SetupEndpointsResponse {
+-	c.videoSession.Local = c.srtpEndpoint()
+-	c.audioSession.Local = c.srtpEndpoint()
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.videoSession.Local == nil {
++		c.videoSession.Local = c.srtpEndpoint()
++		c.audioSession.Local = c.srtpEndpoint()
++	}
+ 
+ 	return &camera.SetupEndpointsResponse{
+ 		SessionID: c.sessionID,
+@@ -108,7 +125,12 @@ func (c *Consumer) GetAnswer() *camera.SetupEndpointsResponse {
+ }
+ 
+ func (c *Consumer) SetConfig(conf *camera.SelectedStreamConfiguration) bool {
+-	if c.sessionID != conf.Control.SessionID {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed || c.started || c.sessionID != conf.Control.SessionID ||
++		c.videoSession.Local == nil || len(conf.VideoCodec.RTPParams) == 0 ||
++		len(conf.AudioCodec.RTPParams) == 0 || len(conf.AudioCodec.CodecParams) == 0 ||
++		len(conf.AudioCodec.CodecParams[0].RTPTime) == 0 {
+ 		return false
+ 	}
+ 
+@@ -123,13 +145,24 @@ func (c *Consumer) SetConfig(conf *camera.SelectedStreamConfiguration) bool {
+ 	c.audioSession.RTCPInterval = toDuration(conf.AudioCodec.RTPParams[0].RTCPInterval)
+ 	c.audioRTPTime = conf.AudioCodec.CodecParams[0].RTPTime[0]
+ 
+-	c.srtp.AddSession(c.videoSession)
+-	c.srtp.AddSession(c.audioSession)
++	if !c.srtp.AddSession(c.videoSession) {
++		return false
++	}
++	if !c.srtp.AddSession(c.audioSession) {
++		c.srtp.DelSession(c.videoSession)
++		return false
++	}
++	c.started = true
+ 
+ 	return true
+ }
+ 
+ func (c *Consumer) AddTrack(media *core.Media, codec *core.Codec, track *core.Receiver) error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed {
++		return net.ErrClosed
++	}
+ 	var session *srtp.Session
+ 	if codec.Kind() == core.KindVideo {
+ 		session = c.videoSession
+@@ -139,17 +172,17 @@ func (c *Consumer) AddTrack(media *core.Media, codec *core.Codec, track *core.Re
+ 
+ 	sender := core.NewSender(media, track.Codec)
+ 
+-	if c.deadline == nil {
+-		c.deadline = time.NewTimer(time.Second * 30)
+-
+-		sender.Handler = func(packet *rtp.Packet) {
+-			c.deadline.Reset(core.ConnDeadline)
+-			if n, err := session.WriteRTP(packet); err == nil {
+-				c.Send += n
++	drivesDeadline := c.deadline == nil
++	if drivesDeadline {
++		c.deadline = time.NewTimer(30 * time.Second)
++	}
++	sender.Handler = func(packet *rtp.Packet) {
++		c.mu.Lock()
++		defer c.mu.Unlock()
++		if !c.closed {
++			if drivesDeadline {
++				c.deadline.Reset(core.ConnDeadline)
+ 			}
+-		}
+-	} else {
+-		sender.Handler = func(packet *rtp.Packet) {
+ 			if n, err := session.WriteRTP(packet); err == nil {
+ 				c.Send += n
+ 			}
+@@ -174,15 +207,32 @@ func (c *Consumer) AddTrack(media *core.Media, codec *core.Codec, track *core.Re
+ }
+ 
+ func (c *Consumer) WriteTo(io.Writer) (int64, error) {
+-	if c.deadline != nil {
+-		<-c.deadline.C
++	c.mu.Lock()
++	deadline := c.deadline
++	c.mu.Unlock()
++	if deadline != nil {
++		select {
++		case <-deadline.C:
++		case <-c.stopped:
++		}
+ 	}
+ 	return 0, nil
+ }
+ 
+ func (c *Consumer) Stop() error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed {
++		return nil
++	}
++	c.closed = true
++	close(c.stopped)
+ 	if c.deadline != nil {
+-		c.deadline.Reset(0)
++		c.deadline.Stop()
++	}
++	if c.started {
++		c.srtp.DelSession(c.videoSession)
++		c.srtp.DelSession(c.audioSession)
+ 	}
+ 	return c.Connection.Stop()
+ }
+diff --git a/pkg/homekit/producer.go b/pkg/homekit/producer.go
+index 906963e..db9c075 100644
+--- a/pkg/homekit/producer.go
++++ b/pkg/homekit/producer.go
+@@ -150,8 +150,13 @@ func (c *Client) Start() error {
+ 		return err
+ 	}
+ 
+-	c.srtp.AddSession(c.videoSession)
+-	c.srtp.AddSession(c.audioSession)
++	if !c.srtp.AddSession(c.videoSession) {
++		return errors.New("homekit: cannot register video SRTP session")
++	}
++	if !c.srtp.AddSession(c.audioSession) {
++		c.srtp.DelSession(c.videoSession)
++		return errors.New("homekit: cannot register audio SRTP session")
++	}
+ 
+ 	deadline := time.NewTimer(core.ConnDeadline)
+ 
+diff --git a/pkg/homekit/proxy.go b/pkg/homekit/proxy.go
+index 2132266..e7fe696 100644
+--- a/pkg/homekit/proxy.go
++++ b/pkg/homekit/proxy.go
+@@ -3,10 +3,12 @@ package homekit
+ import (
+ 	"bufio"
+ 	"bytes"
++	"context"
+ 	"encoding/json"
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/hap"
+@@ -16,36 +18,51 @@ import (
+ )
+ 
+ type ServerProxy interface {
+-	ServerPair
+ 	AddConn(conn any)
+ 	DelConn(conn any)
+ }
+ 
+-func ProxyHandler(srv ServerProxy, acc net.Conn) HandlerFunc {
++type TrackTransfer func(net.Conn, func()) (func(), bool)
++
++func ProxyHandler(srv ServerProxy, acc net.Conn, manage ManagePairings, active func(net.Conn) bool, track TrackTransfer) HandlerFunc {
+ 	return func(con net.Conn) error {
+ 		defer con.Close()
++		defer acc.Close()
++		release, ok := track(con, func() { _ = acc.Close() })
++		if !ok {
++			return net.ErrClosed
++		}
++		defer release()
+ 
+ 		pr := &Proxy{
+-			con: con.(*hap.Conn),
+-			acc: acc.(*hap.Conn),
+-			res: make(chan *http.Response),
++			con:   con.(*hap.Conn),
++			acc:   acc.(*hap.Conn),
++			res:   make(chan *http.Response),
++			done:  make(chan struct{}),
++			track: track,
+ 		}
++		defer close(pr.done)
+ 
+ 		// accessory (ex. Camera) => controller (ex. iPhone)
+-		go pr.handleAcc()
++		go func() {
++			_ = pr.handleAcc()
++			close(pr.res)
++		}()
+ 
+ 		// controller => accessory
+-		return pr.handleCon(srv)
++		return pr.handleCon(srv, manage, active)
+ 	}
+ }
+ 
+ type Proxy struct {
+-	con *hap.Conn
+-	acc *hap.Conn
+-	res chan *http.Response
++	con   *hap.Conn
++	acc   *hap.Conn
++	res   chan *http.Response
++	done  chan struct{}
++	track TrackTransfer
+ }
+ 
+-func (p *Proxy) handleCon(srv ServerProxy) error {
++func (p *Proxy) handleCon(srv ServerProxy, manage ManagePairings, active func(net.Conn) bool) error {
+ 	var hdsCharIID uint64
+ 
+ 	rd := bufio.NewReader(p.con)
+@@ -54,13 +71,16 @@ func (p *Proxy) handleCon(srv ServerProxy) error {
+ 		if err != nil {
+ 			return err
+ 		}
++		if !active(p.con) {
++			return io.EOF
++		}
+ 
+ 		var hdsConSalt string
+ 
+ 		switch {
+-		case req.Method == "POST" && req.URL.Path == hap.PathPairings:
++		case req.URL.Path == hap.PathPairings:
+ 			var res *http.Response
+-			if res, err = handlePairings(req, srv); err != nil {
++			if res, err = handlePairings(req, manage); err != nil {
+ 				return err
+ 			}
+ 			if err = res.Write(p.con); err != nil {
+@@ -87,6 +107,9 @@ func (p *Proxy) handleCon(srv ServerProxy) error {
+ 		}
+ 
+ 		res := <-p.res
++		if res == nil {
++			return io.EOF
++		}
+ 
+ 		switch {
+ 		case req.Method == "GET" && req.URL.Path == hap.PathAccessories:
+@@ -127,6 +150,7 @@ func (p *Proxy) handleCon(srv ServerProxy) error {
+ 					}
+ 					body, _ = json.Marshal(v)
+ 					res.ContentLength = int64(len(body))
++					res.Header.Del("Content-Length")
+ 					break
+ 				}
+ 			}
+@@ -161,10 +185,42 @@ func (p *Proxy) handleAcc() error {
+ 		}
+ 		res.Body = io.NopCloser(bytes.NewReader(body))
+ 
+-		p.res <- res
++		select {
++		case p.res <- res:
++		case <-p.done:
++			return nil
++		}
+ 	}
+ }
+ 
++// A transfer may outlive its HAP connection, but never its pairing.
++type hdsSockets struct {
++	mu      sync.Mutex
++	closed  bool
++	closers []io.Closer
++}
++
++func (s *hdsSockets) add(socket io.Closer) bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		_ = socket.Close()
++		return false
++	}
++	s.closers = append(s.closers, socket)
++	return true
++}
++
++func (s *hdsSockets) close() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.closed = true
++	for _, socket := range s.closers {
++		_ = socket.Close()
++	}
++	s.closers = nil
++}
++
+ func (p *Proxy) listenHDS(srv ServerProxy, accPort int, salt string) (int, error) {
+ 	// The TCP port range for HDS must be >= 32768.
+ 	ln, err := net.ListenTCP("tcp", nil)
+@@ -172,18 +228,30 @@ func (p *Proxy) listenHDS(srv ServerProxy, accPort int, salt string) (int, error
+ 		return 0, err
+ 	}
+ 
++	ctx, cancel := context.WithCancel(context.Background())
++	sockets := &hdsSockets{closers: []io.Closer{ln}}
++	stop := func() {
++		cancel()
++		sockets.close()
++	}
++	release, ok := p.track(p.con, stop)
++	if !ok {
++		stop()
++		return 0, net.ErrClosed
++	}
++
+ 	go func() {
+-		defer ln.Close()
++		defer release()
++		defer stop()
+ 
+ 		_ = ln.SetDeadline(time.Now().Add(30 * time.Second))
+ 
+ 		// raw controller conn
+ 		conn1, err := ln.Accept()
+-		if err != nil {
++		if err != nil || !sockets.add(conn1) {
+ 			return
+ 		}
+-
+-		defer conn1.Close()
++		_ = ln.Close()
+ 
+ 		// secured controller conn (controlle=false because we are accessory)
+ 		con, err := hds.NewConn(conn1, p.con.SharedKey, salt, false)
+@@ -197,11 +265,11 @@ func (p *Proxy) listenHDS(srv ServerProxy, accPort int, salt string) (int, error
+ 		accIP := p.acc.RemoteAddr().(*net.TCPAddr).IP
+ 
+ 		// raw accessory conn
+-		conn2, err := net.DialTCP("tcp", nil, &net.TCPAddr{IP: accIP, Port: accPort})
+-		if err != nil {
++		dialer := net.Dialer{Timeout: 10 * time.Second}
++		conn2, err := dialer.DialContext(ctx, "tcp", (&net.TCPAddr{IP: accIP, Port: accPort}).String())
++		if err != nil || !sockets.add(conn2) {
+ 			return
+ 		}
+-		defer conn2.Close()
+ 
+ 		// secured accessory conn (controller=true because we are controller)
+ 		acc, err := hds.NewConn(conn2, p.acc.SharedKey, salt, true)
+@@ -209,7 +277,10 @@ func (p *Proxy) listenHDS(srv ServerProxy, accPort int, salt string) (int, error
+ 			return
+ 		}
+ 
+-		go io.Copy(con, acc)
++		go func() {
++			_, _ = io.Copy(con, acc)
++			stop()
++		}()
+ 		_, _ = io.Copy(acc, con)
+ 	}()
+ 
+diff --git a/pkg/homekit/server.go b/pkg/homekit/server.go
+index 75ba2a0..f7ca8d9 100644
+--- a/pkg/homekit/server.go
++++ b/pkg/homekit/server.go
+@@ -17,15 +17,20 @@ import (
+ 
+ type HandlerFunc func(net.Conn) error
+ 
+-type Server interface {
+-	ServerPair
+-	ServerAccessory
++type ManagePairings func(PairCommand) ([]Pairing, byte)
++
++type Pairing struct {
++	Identifier  string `tlv8:"1"`
++	PublicKey   string `tlv8:"3"`
++	Permissions byte   `tlv8:"11"`
+ }
+ 
+-type ServerPair interface {
+-	GetPair(id string) []byte
+-	AddPair(id string, public []byte, permissions byte)
+-	DelPair(id string)
++type PairCommand struct {
++	Method      byte   `tlv8:"0"`
++	Identifier  string `tlv8:"1"`
++	PublicKey   string `tlv8:"3"`
++	State       byte   `tlv8:"6"`
++	Permissions byte   `tlv8:"11"`
+ }
+ 
+ type ServerAccessory interface {
+@@ -35,11 +40,14 @@ type ServerAccessory interface {
+ 	GetImage(conn net.Conn, width, height int) []byte
+ }
+ 
+-func ServerHandler(server Server) HandlerFunc {
++func ServerHandler(server ServerAccessory, manage ManagePairings, active func(net.Conn) bool) HandlerFunc {
+ 	return handleRequest(func(conn net.Conn, req *http.Request) (*http.Response, error) {
++		if !active(conn) {
++			return nil, errors.New("hap: pairing no longer active")
++		}
+ 		switch req.URL.Path {
+ 		case hap.PathPairings:
+-			return handlePairings(req, server)
++			return handlePairings(req, manage)
+ 
+ 		case hap.PathAccessories:
+ 			body := hap.JSONAccessories{Value: server.GetAccessories(conn)}
+@@ -132,32 +140,31 @@ func handleRequest(handle func(conn net.Conn, req *http.Request) (*http.Response
+ 	}
+ }
+ 
+-func handlePairings(req *http.Request, srv ServerPair) (*http.Response, error) {
+-	cmd := struct {
+-		Method      byte   `tlv8:"0"`
+-		Identifier  string `tlv8:"1"`
+-		PublicKey   string `tlv8:"3"`
+-		State       byte   `tlv8:"6"`
+-		Permissions byte   `tlv8:"11"`
+-	}{}
+-
+-	if err := tlv8.UnmarshalReader(req.Body, req.ContentLength, &cmd); err != nil {
+-		return nil, err
++func handlePairings(req *http.Request, manage ManagePairings) (*http.Response, error) {
++	var cmd PairCommand
++	code := byte(1)
++	var pairings []Pairing
++	if req.Method == http.MethodPost && req.ContentLength > 0 && req.ContentLength <= 1024 {
++		if err := tlv8.UnmarshalReader(req.Body, req.ContentLength, &cmd); err != nil {
++			return nil, err
++		}
++		if cmd.State == hap.StateM1 {
++			pairings, code = manage(cmd)
++		}
++	} else {
++		return nil, errors.New("hap: invalid pairings request")
+ 	}
+ 
+-	switch cmd.Method {
+-	case 3: // add
+-		srv.AddPair(cmd.Identifier, []byte(cmd.PublicKey), cmd.Permissions)
+-	case 4: // delete
+-		srv.DelPair(cmd.Identifier)
++	body := []byte{6, 1, hap.StateM2}
++	if code != 0 {
++		body = append(body, 7, 1, code)
++	} else if len(pairings) > 0 {
++		data, err := tlv8.Marshal(pairings)
++		if err != nil {
++			return nil, err
++		}
++		body = append(body, data...)
+ 	}
+-
+-	body := struct {
+-		State byte `tlv8:"6"`
+-	}{
+-		State: hap.StateM2,
+-	}
+-
+ 	return makeResponse(hap.MimeTLV8, body)
+ }
+ 
+@@ -169,7 +176,7 @@ func makeResponse(mime string, v any) (*http.Response, error) {
+ 	case hap.MimeJSON:
+ 		body, err = json.Marshal(v)
+ 	case hap.MimeTLV8:
+-		body, err = tlv8.Marshal(v)
++		body = v.([]byte)
+ 	case "image/jpeg":
+ 		body = v.([]byte)
+ 	}
+diff --git a/pkg/mdns/client.go b/pkg/mdns/client.go
+index dd3da62..f82c01b 100644
+--- a/pkg/mdns/client.go
++++ b/pkg/mdns/client.go
+@@ -19,10 +19,11 @@ const (
+ )
+ 
+ type ServiceEntry struct {
+-	Name string            `json:"name,omitempty"`
+-	IP   net.IP            `json:"ip,omitempty"`
+-	Port uint16            `json:"port,omitempty"`
+-	Info map[string]string `json:"info,omitempty"`
++	Name     string            `json:"name,omitempty"`
++	IP       net.IP            `json:"ip,omitempty"`
++	Port     uint16            `json:"port,omitempty"`
++	Info     map[string]string `json:"info,omitempty"`
++	ExtraTXT func() string     `json:"-"`
+ }
+ 
+ func (e *ServiceEntry) String() string {
+@@ -38,6 +39,9 @@ func (e *ServiceEntry) TXT() []string {
+ 	for k, v := range e.Info {
+ 		txt = append(txt, k+"="+v)
+ 	}
++	if e.ExtraTXT != nil {
++		txt = append(txt, e.ExtraTXT())
++	}
+ 	return txt
+ }
+ 
+diff --git a/pkg/srtp/server.go b/pkg/srtp/server.go
+index 1e396f2..cd057d1 100644
+--- a/pkg/srtp/server.go
++++ b/pkg/srtp/server.go
+@@ -22,6 +22,8 @@ func NewServer(address string) *Server {
+ }
+ 
+ func (s *Server) Port() int {
++	s.mu.Lock()
++	defer s.mu.Unlock()
+ 	if s.conn != nil {
+ 		return s.conn.LocalAddr().(*net.UDPAddr).Port
+ 	}
+@@ -31,35 +33,42 @@ func (s *Server) Port() int {
+ 	return i
+ }
+ 
+-func (s *Server) AddSession(session *Session) {
++func (s *Server) AddSession(session *Session) bool {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
++	if s.sessions[session.Remote.SSRC] != nil {
++		return false
++	}
+ 	if err := session.init(); err != nil {
+-		return
++		return false
+ 	}
+ 
+ 	if len(s.sessions) == 0 {
+ 		var err error
+ 		if s.conn, err = net.ListenPacket("udp", s.address); err != nil {
+-			return
++			return false
+ 		}
+-		go s.handle()
++		go s.handle(s.conn)
+ 	}
+ 
+ 	session.conn = s.conn
+ 
+ 	s.sessions[session.Remote.SSRC] = session
++	return true
+ }
+ 
+ func (s *Server) DelSession(session *Session) {
+ 	s.mu.Lock()
+ 
+-	delete(s.sessions, session.Remote.SSRC)
++	if s.sessions[session.Remote.SSRC] == session {
++		delete(s.sessions, session.Remote.SSRC)
++	}
+ 
+ 	// check s.conn for https://github.com/AlexxIT/go2rtc/issues/734
+ 	if len(s.sessions) == 0 && s.conn != nil {
+ 		_ = s.conn.Close()
++		s.conn = nil
+ 	}
+ 
+ 	s.mu.Unlock()
+@@ -72,19 +81,25 @@ func (s *Server) GetSession(ssrc uint32) (session *Session) {
+ 	return
+ }
+ 
+-func (s *Server) handle() error {
++func (s *Server) handle(conn net.PacketConn) error {
+ 	b := make([]byte, 2048)
+ 	for {
+-		n, _, err := s.conn.ReadFrom(b)
++		n, _, err := conn.ReadFrom(b)
+ 		if err != nil {
+ 			return err
+ 		}
++		if n < 8 {
++			continue
++		}
+ 
+ 		// Multiplexing RTP Data and Control Packets on a Single Port
+ 		// https://datatracker.ietf.org/doc/html/rfc5761
+ 
+ 		switch packetType := b[1]; packetType {
+ 		case 99, 110, 0x80 | 99, 0x80 | 110:
++			if n < 12 {
++				continue
++			}
+ 			// this is default position for SSRC in RTP packet
+ 			ssrc := binary.BigEndian.Uint32(b[8:])
+ 			if session := s.GetSession(ssrc); session != nil {

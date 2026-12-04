@@ -1,3 +1,14 @@
+## 2026.12.1 – lokaler Teststand
+
+- Eigene Testidentität, Ring-MQTT `5.9.3`, go2rtc `1.10.0` und Alpine-FFmpeg.
+- Ring-Login nur über Supervisor-Ingress, RTSP mit Zugangsdaten, MQTT-TLS für externe Broker und restriktivere Zustandsdateien.
+- `dev`: Ereigniswiedergabe mit Sonderzeichen im RTSP-Passwort, getrennte Publisher-Berechtigung und keine signierten Aufnahme-URLs im Wiedergabeprotokoll.
+- Stable-RTSP erlaubt Publishing nur im Ring-Container; `dev` protokolliert beim Login nur Stufe und Status. Beide Go-Komponenten enthalten den Gorilla-WebSocket-Fix.
+- `dev` begrenzt OAuth-Anfragen und Sitzungs-Cookies auf den vorgesehenen Ring-Login-Origin und wertet den Callback lokal aus.
+- Siehe [Migration und Betriebsprüfung](../docs/MIGRATION.md).
+
+## v5.9.3 (Upstream)
+
 **Bugs Fixed**
  - Updated ring-client-api with patched push-receiver package to address push messages failing decryption with ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY message, potentially leading to missed motion/ding events for cameras/doorbells/intercoms.
  - Fix crash due to unexpected security panel when users only have a Sidewalk based Ring device such as Kiddie Smoke/CO detector

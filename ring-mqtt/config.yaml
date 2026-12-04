@@ -1,33 +1,35 @@
-name: Ring-MQTT with Video Streaming
-version: 5.9.3
-slug: ring_mqtt
+name: Ring-MQTT with Video Streaming (Test)
+version: "2026.12.1"
+slug: ring_mqtt_test
 description: Integrate Ring Devices into Home Assistant via MQTT and RTSP
 startup: application
-boot: auto
+boot: manual
+stage: experimental
 arch:
   - aarch64
   - amd64
   - armhf
   - armv7
-url: 'https://github.com/tsightler/ring-mqtt-ha-addon'
-image: 'tsightler/ring-mqtt'
-webui: 'http://[HOST]:[PORT:55123]/'
+url: https://github.com/micschr0/ring-mqtt-ha-app-test
 ingress: true
 ingress_port: 55123
+panel_admin: true
 services:
   - 'mqtt:need'
 map:
-  - ssl
-watchdog: 'http://[HOST]:[PORT:55123]/'
+  - type: ssl
+    read_only: true
+watchdog: 'http://[HOST]:[PORT:55123]/healthz'
 ports:
   8554/tcp: null
 ports_description:
-  8554/tcp: 'RTSP Server External Port (IMPORTANT: Only needed to allow RTSP clients outside of Home Assistant, configure livestream username/password before enabling!)'
+  8554/tcp: 'Optional LAN RTSP port. Configure credentials and restrict access before enabling.'
 init: false
-video: true
 options:
   mqtt_url: 'mqtt://auto_username:auto_password@auto_hostname'
   mqtt_options: ''
+  allow_insecure_mqtt: false
+  legacy_ingress_password: ""
   livestream_user: ''
   livestream_pass: ''
   disarm_code: ''
@@ -35,11 +37,13 @@ options:
   enable_modes: false
   enable_panic: false
   branch: addon
-  debug: ring-*
+  debug: ''
   location_ids: []
 schema:
   mqtt_url: url
   mqtt_options: str
+  allow_insecure_mqtt: bool
+  legacy_ingress_password: password
   livestream_user: str
   livestream_pass: password
   disarm_code: password

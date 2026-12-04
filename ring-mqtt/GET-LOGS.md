@@ -1,14 +1,5 @@
-### Gathering logs in Home Assistant OS
+# App-Protokolle
 
-When submitting a bug report one item of critical importance is gathering proper, full logs.  While Home Assistant OS does show addon logs in the web interface it is only the most recent lines and misses critical information, such as the data logged at startup, that is useful for understanding the overall environment.  The steps below can be used to gather a full set of logs from the startup of the docker container to shutdown:
+Nutze den Tab **Protokoll** der betroffenen App in Home Assistant. Notiere App-Version, Supervisor-Version und Zeitraum der Störung. Für eine kurze, gezielte Diagnose kann ein Administrator `debug` vorübergehend setzen und danach wieder leeren. Der Schutzmodus bleibt eingeschaltet.
 
-1) Install the excellent [SSH & Web Terminal](https://github.com/hassio-addons/addon-ssh) addon (available in the Community addons section - search "Web Terminal") 
-2) Configure the addon with an SSH password (strong password) or public key
-3) Disable "Protection mode" in the addon, this is required to access docker commands in Home Assistant OS
-4) Start the addon and connect to the system via SSH or the web terminal
-5) In the terminal copy and paste the following command to dump the current addon logs to a compressed file:
-```
-docker logs addon_03cabcc9_ring_mqtt 2>&1 | gzip > ring-mqtt.log.gz
-```
-6) Using a tool like WinSCP, an addon like File Editor, or any other method you prefer, to copy/download the ring-mqtt.log.gz file to your computer 
-7) Delete the ring-mqtt.log.gz file on your Home Assistant instance before exiting SSH  
+Vor Weitergabe Tokens, Passwörter, Alarmcodes, Zertifikatsschlüssel, Gerätekennungen, Standortnamen, Broker- und Stream-URLs entfernen. Eine vollständige Rohlogdatei ist keine Voraussetzung für eine Meldung. [Sichere Meldung](../SECURITY.md).

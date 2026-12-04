@@ -1,0 +1,1599 @@
+diff --git a/devices/base-ring-device.js b/devices/base-ring-device.js
+index f45884d..531f640 100644
+--- a/devices/base-ring-device.js
++++ b/devices/base-ring-device.js
+@@ -1,4 +1,5 @@
+ import utils from '../lib/utils.js'
++import { maskRtspCredentials } from '../lib/app-security.js'
+ import state from '../lib/state.js'
+ import chalk from 'chalk'
+ 
+@@ -259,7 +260,7 @@ export default class RingDevice {
+         }
+ 
+         if (debugType !== false) {
+-            this.debug(chalk.blue(`${topic} `)+chalk.cyan(`${maskedMessage ? maskedMessage : message}`), debugType)
++            this.debug(chalk.blue(`${topic} `)+chalk.cyan(maskRtspCredentials(maskedMessage || message)), debugType)
+         }
+         utils.event.emit('mqtt_publish', topic, message)
+     }
+diff --git a/devices/camera.js b/devices/camera.js
+index 2a6d4b8..d5cb8a4 100644
+--- a/devices/camera.js
++++ b/devices/camera.js
+@@ -1,5 +1,6 @@
+ import RingPolledDevice from './base-polled-device.js'
+ import utils from '../lib/utils.js'
++import { rtspUserInfo } from '../lib/app-security.js'
+ import streamer from '../lib/streamer.js'
+ import chalk from 'chalk'
+ import { parseISO, addSeconds } from 'date-fns';
+@@ -393,9 +394,7 @@ export default class Camera extends RingPolledDevice {
+ 
+         // Set some helper attributes for streaming
+         this.data.stream.live.stillImageURL = `https://${stillImageUrlBase}:8123{{ states.camera.${slugify(this.device.name)}_snapshot.attributes.entity_picture }}`,
+-        this.data.stream.live.streamSource = (utils.config().livestream_user && utils.config().livestream_pass)
+-            ? `rtsp://${utils.config().livestream_user}:${utils.config().livestream_pass}@${streamSourceUrlBase}:8554/${this.deviceId}_live`
+-            : `rtsp://${streamSourceUrlBase}:8554/${this.deviceId}_live`
++        this.data.stream.live.streamSource = `rtsp://${rtspUserInfo(utils.config())}${streamSourceUrlBase}:8554/${this.deviceId}_live`
+     }
+ 
+     updateSnapshotMode() {
+@@ -907,8 +906,7 @@ export default class Camera extends RingPolledDevice {
+             } else {
+                 this.debug(`No event recording corresponding to ${this.data.event_select.state} was found in device event history`)
+             }
+-        } catch(error) {
+-            this.debug(error)
++        } catch {
+             this.debug(`Failed to retrieve recording URL for ${this.data.event_select.state} event`)
+         }
+ 
+@@ -960,8 +958,8 @@ export default class Camera extends RingPolledDevice {
+                 // If we have enough events, break the loop, otherwise decrease the loop counter
+                 loop = (events.length >= eventNumber || !paginationKey) ? 0 : loop-1
+             }
+-        } catch(error) {
+-            this.debug(error)
++        } catch {
++            this.debug('Failed to retrieve recorded events')
+         }
+ 
+         return events
+@@ -998,8 +996,7 @@ export default class Camera extends RingPolledDevice {
+                 this.data.event_select.recordingUrl = '<Transcoding in Progress>'
+                 this.publishEventSelectState()
+             }
+-        } catch(err) {
+-            this.debug(err)
++        } catch {
+             this.debug('Request to generate transcoded video failed')
+             return false
+         }
+@@ -1010,8 +1007,7 @@ export default class Camera extends RingPolledDevice {
+                     method: 'GET',
+                     url: `https://api.ring.com/share_service/v2/transcodings/downloads/${event.event_id}?file_type=VIDEO`
+                 })
+-            } catch(err) {
+-                this.debug(err)
++            } catch {
+                 this.debug('Request for transcoded video status failed')
+             }
+             await utils.sleep(1)
+@@ -1327,8 +1323,8 @@ export default class Camera extends RingPolledDevice {
+ 
+         try {
+             await this.updateEventStreamUrl()
+-        } catch(error) {
+-            this.debug(error)
++        } catch {
++            return { error: 'Could not refresh the event recording.' }
+         }
+ 
+         if (!this.data.event_select.recordingUrl ||
+diff --git a/lib/config.js b/lib/config.js
+index 5d40637..e70ca09 100644
+--- a/lib/config.js
++++ b/lib/config.js
+@@ -3,6 +3,7 @@ import fs from 'fs'
+ import { readFile } from 'fs/promises'
+ import { dirname } from 'path'
+ import { fileURLToPath } from 'url'
++import { configureRtspCredentials, mqttTransportAllowed } from './app-security.js'
+ import debugModule from 'debug'
+ const debug = debugModule('ring-mqtt')
+ 
+@@ -11,7 +12,10 @@ export default new class Config {
+         this.data = {}
+         process.env.RUNMODE ??= 'standard'
+         debug(`Detected runmode: ${process.env.RUNMODE}`)
+-        this.init()
++        this.ready = this.init().catch(() => {
++            console.error('Invalid app options or private state. Check MQTT TLS and RTSP credentials.')
++            process.exit(1)
++        })
+     }
+ 
+     async init() {
+@@ -30,6 +34,12 @@ export default new class Config {
+                 this.file = '/data/options.json'
+                 await this.loadConfigFile()
+                 this.doMqttDiscovery()
++                if (!mqttTransportAllowed(new URL(this.data.mqtt_url), this.data.allow_insecure_mqtt)) {
++                    throw new Error('External MQTT requires TLS unless explicitly allowed.')
++                }
++                if (this.data.enable_cameras !== false) {
++                    await configureRtspCredentials(this.data, '/data/rtsp-password')
++                }
+                 break;
+             default: {
+                 const configPath = dirname(fileURLToPath(new URL('.', import.meta.url)))+'/'
+@@ -56,7 +66,6 @@ export default new class Config {
+         try {
+             this.data = JSON.parse(await readFile(this.file))
+         } catch (err) {
+-            debug(err.message)
+             debug(chalk.red('Configuration file could not be read, check that it exist and is valid.'))
+             process.exit(1)
+         }
+@@ -119,7 +128,6 @@ export default new class Config {
+ 
+             this.data.mqtt_url = mqttURL.href
+         } catch (err) {
+-            debug(err.message)
+             debug(chalk.red('MQTT URL could not be parsed, please verify that it is in a valid format.'))
+             process.exit(1)
+         }
+diff --git a/lib/main.js b/lib/main.js
+index 08b91e4..6dd2deb 100644
+--- a/lib/main.js
++++ b/lib/main.js
+@@ -1,5 +1,6 @@
+ import './process-handlers.js'
+ import './mqtt.js'
++import config from './config.js'
+ import state from './state.js'
+ import ring from './ring.js'
+ import utils from './utils.js'
+@@ -32,6 +33,7 @@ export default new class Main {
+     }
+ 
+     async init(generatedToken) {
++        await config.ready
+         if (!state.valid) {
+             await state.init()
+         }
+@@ -80,4 +82,4 @@ export default new class Main {
+             debug(chalk.red('No refresh token was found in the state file, use the Web UI at http://<host_ip_address>:55123/ to generate a token.'))
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/lib/mqtt.js b/lib/mqtt.js
+index 23c63a5..28a583b 100644
+--- a/lib/mqtt.js
++++ b/lib/mqtt.js
+@@ -3,6 +3,7 @@ import chalk from 'chalk'
+ import utils from './utils.js'
+ import fs from 'fs'
+ import parseArgs from 'minimist'
++import { mqttOptionsAllowed } from './app-security.js'
+ import debugModule from 'debug'
+ const debug = debugModule('ring-mqtt')
+ 
+@@ -47,33 +48,20 @@ export default new class Mqtt {
+         try {
+             let mqttOptions = {}
+             if (utils.config().mqtt_options) {
+-                // If any of the cerficiate keys are in mqtt_options, read the data from the file
+-                try {
+-                    const mqttConfigOptions = parseArgs(utils.config().mqtt_options.split(','))
+-                    Object.keys(mqttConfigOptions).forEach(key => {
+-                        switch (key) {
+-                            // For any of the file based options read the file into the option property
+-                            case 'key':
+-                            case 'cert':
+-                            case 'ca':
+-                            case 'pfx':
+-                                mqttConfigOptions[key] = fs.readFileSync(mqttConfigOptions[key])
+-                                break;
+-                            case '_':
+-                                delete mqttConfigOptions[key]
+-                                break;
+-                            default:
+-                                // Convert any string true/false values to boolean equivalent
+-                                mqttConfigOptions[key] = (mqttConfigOptions[key] === 'true') ? true : mqttConfigOptions[key]
+-                                mqttConfigOptions[key] = (mqttConfigOptions[key] === 'false') ? false : mqttConfigOptions[key]
+-                        }
+-                    })
+-                    mqttOptions = mqttConfigOptions
+-                } catch(err) {
+-                    debug(err)
+-                    debug(chalk.yellow('Could not parse MQTT advanced options, continuing with default settings'))
++                mqttOptions = parseArgs(utils.config().mqtt_options.split(','))
++                delete mqttOptions._
++                for (const [key, value] of Object.entries(mqttOptions)) {
++                    if (['key', 'cert', 'ca', 'pfx'].includes(key)) {
++                        mqttOptions[key] = fs.readFileSync(value)
++                    } else if (value === 'true' || value === 'false') {
++                        mqttOptions[key] = value === 'true'
++                    }
+                 }
+             }
++            if (process.env.RUNMODE === 'addon' && utils.config().allow_insecure_mqtt !== true &&
++                !mqttOptionsAllowed(new URL(utils.config().mqtt_url), mqttOptions)) {
++                throw new Error('Insecure MQTT transport')
++            }
+             debug('Attempting connection to MQTT broker...')
+ 
+             // Connect to client facing MQTT broker
+@@ -85,9 +73,8 @@ export default new class Mqtt {
+             this.client.subscribe(utils.config().hass_topic)
+             this.client.subscribe('hass/status')
+             this.client.subscribe('hassio/status')
+-        } catch (error) {
+-            debug(error)
+-            debug(chalk.red(`Could not authenticate to MQTT broker. Please check the broker and configuration settings.`))
++        } catch {
++            console.error('MQTT startup failed. Check broker settings, TLS files and insecure transport opt-in.')
+             process.exit(1)
+         }
+     }
+@@ -111,8 +98,8 @@ export default new class Mqtt {
+             utils.event.emit('mqtt_state', 'disconnected')
+         })
+ 
+-        this.client.on('error', (error) => {
+-            debug('Unable to connect to MQTT broker', error.message)
++        this.client.on('error', () => {
++            debug('Unable to connect to MQTT broker')
+             this.connected = false
+             utils.event.emit('mqtt_state', 'disconnected')
+         })
+diff --git a/lib/ring-client/rest-client.js b/lib/ring-client/rest-client.js
+index 45a5c9a..cd4892d 100644
+--- a/lib/ring-client/rest-client.js
++++ b/lib/ring-client/rest-client.js
+@@ -10,7 +10,7 @@ import {
+ } from './util.js'
+ import { ReplaySubject } from 'rxjs'
+ import assert from 'assert'
+-import { Agent, Dispatcher1Wrapper } from 'undici'
++import { Agent, Dispatcher1Wrapper, parseCookie } from 'undici'
+ import { randomBytes, createHash } from 'crypto'
+ 
+ const fetchAgent = new Dispatcher1Wrapper(
+@@ -41,6 +41,8 @@ const fetchAgent = new Dispatcher1Wrapper(
+     locationInfoApiBaseUrl = 'https://api.ring.com/location_info/v3/',
+     evmApiBaseUrl = 'https://api.ring.com/evm/v3/',
+     oauthBaseUrl = 'https://oauth.ring.com',
++    oauthCallback = new URL('https://ring.com/signin/callback'),
++    signinUrl = new URL('/oauth/v2/signin', oauthBaseUrl),
+     apiVersion = 11
+ 
+ function generateCodeVerifier() {
+@@ -63,30 +65,80 @@ function parseJsonBody(body) {
+     }
+ }
+ 
+-class SimpleCookieJar {
+-    cookies = new Map()
++function oauthRedirect(response, from) {
++    const location = response.headers.get('location')
++    const target = location?.trim() && URL.parse(location, from)
++    if (!target || target.protocol !== 'https:' || target.username || target.password) {
++        throw new Error('Invalid Ring OAuth redirect')
++    }
++    return target
++}
+ 
+-    extractFromResponse(response) {
+-        const setCookies = response.headers.getSetCookie()
+-        for (const cookie of setCookies) {
+-            const [nameValue] = cookie.split(';')
+-            const eqIndex = nameValue.indexOf('=')
+-            if (eqIndex !== -1) {
+-                const name = nameValue.slice(0, eqIndex).trim()
+-                const value = nameValue.slice(eqIndex + 1).trim()
+-                this.cookies.set(name, value)
+-            }
++function isOAuthCallback(url) {
++    return url.origin === oauthCallback.origin && url.pathname === oauthCallback.pathname && !url.hash
++}
++
++function callbackCode(url, state) {
++    const codes = url.searchParams.getAll('code')
++    const states = url.searchParams.getAll('state')
++    if (codes.length !== 1 || !codes[0] || states.length !== 1 || states[0] !== state) {
++        throw new Error('Invalid Ring OAuth callback parameters')
++    }
++    return codes[0]
++}
++
++function requireOAuthOrigin(url) {
++    if (url.origin !== oauthBaseUrl) {
++        throw new Error('Unexpected Ring OAuth origin')
++    }
++}
++
++class OAuthCookies {
++    #cookies = new Map()
++
++    extractFromResponse(response, url) {
++        requireOAuthOrigin(url)
++        const defaultPath = url.pathname.slice(0, url.pathname.lastIndexOf('/')) || '/'
++        const now = Date.now()
++        for (const header of response.headers.getSetCookie()) {
++            const cookie = parseCookie(header)
++            if (!cookie?.name) continue
++            // Only the OAuth origin is fetched, even for parent-domain cookies.
++            const domain = cookie.domain || url.hostname
++            if (domain !== url.hostname && domain !== 'ring.com') continue
++            // Undici normalizes an invalid Path to "/"; use the request path's default instead.
++            const pathAttribute = [...header.matchAll(/;\s*path\s*=\s*([^;]*)/gi)].at(-1)?.[1].trim()
++            const path = pathAttribute?.startsWith('/') ? pathAttribute : defaultPath
++            const lowerName = cookie.name.toLowerCase()
++            if ((lowerName.startsWith('__secure-') || lowerName.startsWith('__host-')) && !cookie.secure) continue
++            if (lowerName.startsWith('__host-') && (cookie.domain !== undefined || pathAttribute !== '/')) continue
++            const expires = cookie.maxAge === undefined
++                ? (cookie.expires?.getTime() ?? Infinity)
++                : now + cookie.maxAge * 1000
++            const key = JSON.stringify([cookie.name, domain, path])
++            if (expires <= now) this.#cookies.delete(key)
++            else this.#cookies.set(key, { ...cookie, path, expires })
+         }
+     }
+ 
+-    getCookieHeader() {
+-        return Array.from(this.cookies.entries())
+-            .map(([name, value]) => `${name}=${value}`)
++    #matching(url) {
++        requireOAuthOrigin(url)
++        const now = Date.now()
++        return [...this.#cookies.values()]
++            .filter(({ path, expires }) => expires > now &&
++                (url.pathname === path || url.pathname.startsWith(path.endsWith('/') ? path : `${path}/`)))
++            .sort((a, b) => b.path.length - a.path.length)
++    }
++
++    getCookieHeader(url) {
++        return this.#matching(url)
++            .map(({ name, value }) => `${name}=${value}`)
+             .join('; ')
+     }
+ 
+-    get(name) {
+-        return this.cookies.get(name)
++    getCsrf(name) {
++        // HttpOnly cookies travel in the HTTP header, never in the CSRF form field.
++        return this.#matching(signinUrl).find(cookie => cookie.name === name && !cookie.httpOnly)?.value
+     }
+ }
+ 
+@@ -197,7 +249,9 @@ async function requestWithRetry(requestOptions, retryCount = 0) {
+         return data
+     } catch (e) {
+         if (!e.response && !requestOptions.allowNoResponse) {
+-            if (retryCount > 0) {
++            if (retryCount > 0 && requestOptions.url === `${oauthBaseUrl}/oauth/token`) {
++                logError(`OAuth token request retry #${retryCount} failed; retrying in 5 seconds`)
++            } else if (retryCount > 0) {
+                 let detailedError = `Error: ${e.message}`
+                 detailedError += e.cause?.message ? `, Cause: ${e.cause.message}` : ''
+                 detailedError += e.cause?.code ? `, Code: ${e.cause.code}` : ''
+@@ -301,7 +355,7 @@ export class RingRestClient {
+             '_csrf',
+             'XSRF-TOKEN',
+         ]) {
+-            const cookieCsrf = cookieJar.get(name)
++            const cookieCsrf = cookieJar.getCsrf(name)
+             if (cookieCsrf) return cookieCsrf
+         }
+         // Try __NEXT_DATA__ JSON blob (Next.js page) — search deeply for csrf token
+@@ -336,12 +390,7 @@ export class RingRestClient {
+             /["']csrf[-_]?[Tt]oken["']\s*[=:]\s*["']([^"']+)["']/,
+         )
+         if (jsMatch) return jsMatch[1]
+-        logDebug(
+-            'CSRF extraction failed. Cookies: ' + cookieJar.getCookieHeader(),
+-        )
+-        logDebug(
+-            'HTML preview (first 2000 chars): ' + html.substring(0, 2000),
+-        )
++        logDebug('OAuth sign-in page did not provide a CSRF token')
+         throw new Error('Unable to extract CSRF token from Ring OAuth page')
+     }
+ 
+@@ -369,8 +418,8 @@ export class RingRestClient {
+         const codeChallenge = generateCodeChallenge(codeVerifier)
+         const state = generateState()
+         const hardwareId = await this.hardwareIdPromise
+-        const redirectUri = 'https://ring.com/signin/callback'
+-        const cookieJar = new SimpleCookieJar()
++        const redirectUri = oauthCallback.href
++        const cookieJar = new OAuthCookies()
+         const params = new URLSearchParams({
+             redirect_uri: redirectUri,
+             client_id: 'ring_official_android',
+@@ -389,42 +438,37 @@ export class RingRestClient {
+             hardware_id: hardwareId,
+         })
+         // Initiate the OAuth flow — follow redirects manually to collect cookies
+-        let currentUrl = `${oauthBaseUrl}/oauth/v2/authorize?${params}`
+-        let html = ''
+-        // Follow up to 5 redirects to reach the signin page
++        let currentUrl = new URL(`/oauth/v2/authorize?${params}`, oauthBaseUrl)
+         for (let i = 0; i < 5; i++) {
+             const options = {
+                 method: 'GET',
+                 redirect: 'manual',
+                 headers: {
+                     'User-Agent': 'android:com.ringapp',
+-                    Cookie: cookieJar.getCookieHeader(),
++                    Cookie: cookieJar.getCookieHeader(currentUrl),
+                 },
+                 dispatcher: fetchAgent,
+             }
+             const response = await fetch(currentUrl, options)
+-            cookieJar.extractFromResponse(response)
++            logDebug(`OAuth sign-in page attempt ${i + 1}: HTTP ${response.status}`)
++            cookieJar.extractFromResponse(response, currentUrl)
+             if (response.status >= 300 && response.status < 400) {
+-                const location = response.headers.get('location')
+-                if (!location) break
+-                currentUrl = location.startsWith('/')
+-                    ? `${oauthBaseUrl}${location}`
+-                    : location
++                await response.body?.cancel()
++                currentUrl = oauthRedirect(response, currentUrl)
++                requireOAuthOrigin(currentUrl)
+                 continue
+             }
+-            html = await response.text()
+-            break
+-        }
+-        logDebug(`Cookies after initiatePkceFlow: ${cookieJar.getCookieHeader()}`)
+-        const csrfToken = this.extractCsrfToken(html, cookieJar)
+-        logDebug(`Extracted CSRF token: ${csrfToken.substring(0, 20)}...`)
+-        this.pendingPkceState = {
+-            codeVerifier,
+-            state,
+-            csrfToken,
+-            cookieJar,
+-            redirectUri,
++            const html = await response.text()
++            this.pendingPkceState = {
++                codeVerifier,
++                state,
++                csrfToken: this.extractCsrfToken(html, cookieJar),
++                cookieJar,
++                redirectUri,
++            }
++            return
+         }
++        throw new Error('Ring OAuth sign-in redirect limit exceeded')
+     }
+ 
+     async submitCredentials() {
+@@ -432,7 +476,7 @@ export class RingRestClient {
+         if (!('email' in authOptions) || !this.pendingPkceState) {
+             throw new Error('No pending PKCE flow or email credentials')
+         }
+-        const { csrfToken, cookieJar } = this.pendingPkceState
++        const { csrfToken, cookieJar, state } = this.pendingPkceState
+         const body = new URLSearchParams({
+             username: authOptions.email,
+             password: authOptions.password,
+@@ -444,25 +488,19 @@ export class RingRestClient {
+             headers: {
+                 'Content-Type': 'application/x-www-form-urlencoded',
+                 'User-Agent': 'android:com.ringapp',
+-                Cookie: cookieJar.getCookieHeader(),
++                Cookie: cookieJar.getCookieHeader(signinUrl),
+             },
+             body: body.toString(),
+             dispatcher: fetchAgent,
+         }
+-        const response = await fetch(
+-            `${oauthBaseUrl}/oauth/v2/signin`,
+-            signinPostOptions,
+-        )
+-        cookieJar.extractFromResponse(response)
+-        const location = response.headers.get('location')
+-        logDebug(`Cookies after submitCredentials: ${cookieJar.getCookieHeader()}`)
+-        logDebug(`submitCredentials response status: ${response.status}`)
+-        logDebug(`submitCredentials response location: ${location}`)
++        const response = await fetch(signinUrl, signinPostOptions)
++        cookieJar.extractFromResponse(response, signinUrl)
++        logDebug(`OAuth credential submission: HTTP ${response.status}`)
++        const redirected = response.status >= 300 && response.status < 400
++        const target = redirected || response.headers.has('location') ? oauthRedirect(response, signinUrl) : undefined
++        if (target && !isOAuthCallback(target)) requireOAuthOrigin(target)
+         const responseBody = await response.text().catch(() => ''),
+             responseData = parseJsonBody(responseBody)
+-        logDebug(
+-            `submitCredentials response body: ${responseBody.substring(0, 1000)}`,
+-        )
+         // Ring has historically signalled "2fa required" with a 412, but has also
+         // been seen returning 2xx (or a redirect to the 2fa page) carrying the same
+         // payload.  Detect it from the response contents rather than the status
+@@ -476,8 +514,9 @@ export class RingRestClient {
+                     ('tsv_state' in responseData ||
+                         'next_time_in_secs' in responseData),
+             ) ||
+-            Boolean(location?.includes('/2fa'))
++            Boolean(target?.pathname.includes('/2fa'))
+         if (needs2fa) {
++            logDebug('OAuth sign-in requires two-factor verification')
+             this.using2fa = true
+             if (responseData && 'tsv_state' in responseData) {
+                 const { tsv_state, phone } = responseData,
+@@ -493,10 +532,11 @@ export class RingRestClient {
+                 'Your Ring account is configured to use 2-factor authentication (2fa).  See https://github.com/dgreif/ring/wiki/Refresh-Tokens for details.',
+             )
+         }
+-        if (!response.ok && !(response.status >= 300 && response.status < 400)) {
+-            throw new Error(
+-                `Sign-in failed with status ${response.status}: ${responseBody}`,
+-            )
++        if (!response.ok && !redirected) {
++            throw new Error(`Sign-in failed with status ${response.status}`)
++        }
++        if (redirected && isOAuthCallback(target)) {
++            return callbackCode(target, state)
+         }
+     }
+ 
+@@ -510,39 +550,47 @@ export class RingRestClient {
+             'csrf-token': csrfToken,
+             remember_me: 'false',
+         })
+-        logDebug(`2FA verify request cookies: ${cookieJar.getCookieHeader()}`)
++        let url = new URL('/oauth/v2/2fa/verify', oauthBaseUrl)
+         const verifyOptions = {
+             method: 'POST',
++            redirect: 'manual',
+             headers: {
+                 'Content-Type': 'application/x-www-form-urlencoded',
+                 'User-Agent': 'android:com.ringapp',
+-                Cookie: cookieJar.getCookieHeader(),
++                Cookie: cookieJar.getCookieHeader(url),
+             },
+             body: body.toString(),
+             dispatcher: fetchAgent,
+         }
+-        const response = await fetch(
+-            `${oauthBaseUrl}/oauth/v2/2fa/verify`,
+-            verifyOptions,
+-        )
+-        cookieJar.extractFromResponse(response)
+-        logDebug(`2FA verify response status: ${response.status}`)
+-        logDebug(`2FA verify response cookies: ${cookieJar.getCookieHeader()}`)
++        let response = await fetch(url, verifyOptions)
++        cookieJar.extractFromResponse(response, url)
++        logDebug(`OAuth two-factor verification: HTTP ${response.status}`)
++        for (let redirects = 0; response.status === 303 && redirects < 5; redirects++) {
++            await response.body?.cancel()
++            url = oauthRedirect(response, url)
++            requireOAuthOrigin(url)
++            // A 303 after verification changes POST to GET and must not resend the code.
++            response = await fetch(url, {
++                method: 'GET',
++                redirect: 'manual',
++                headers: {
++                    'User-Agent': 'android:com.ringapp',
++                    Cookie: cookieJar.getCookieHeader(url),
++                },
++                dispatcher: fetchAgent,
++            })
++            cookieJar.extractFromResponse(response, url)
++            logDebug(`OAuth two-factor follow-up: HTTP ${response.status}`)
++        }
++        // Consume the reply without sending its contents to diagnostics.
++        await response.text().catch(() => '')
+         if (response.status === 400 || response.status === 401) {
+-            const responseBody = await response.text().catch(() => '')
+-            logDebug(`2FA verify error body: ${responseBody}`)
+             this.promptFor2fa = 'Invalid 2fa code entered.  Please try again.'
+             throw new Error('Verification Code is invalid or expired')
+         }
+         if (response.status !== 200 && response.status !== 201) {
+-            const responseBody = await response.text().catch(() => '')
+-            logDebug(`2FA verify unexpected response: ${responseBody}`)
+             throw new Error(`2FA verification failed with status ${response.status}`)
+         }
+-        // Read the response body to get redirect_url
+-        const verifyBody = await response.json().catch(() => ({}))
+-        logDebug(`2FA verification successful: ${JSON.stringify(verifyBody)}`)
+-        logDebug(`All cookies after 2FA: ${cookieJar.getCookieHeader()}`)
+     }
+ 
+     async getAuthorizationCode() {
+@@ -550,12 +598,9 @@ export class RingRestClient {
+             throw new Error('No pending PKCE flow state')
+         }
+         const { state, cookieJar } = this.pendingPkceState
+-        logDebug(
+-            `Authorize code request cookies: ${cookieJar.getCookieHeader()}`,
+-        )
+         // After 2FA, the server remembers the original authorize params from the session.
+         // We just need to revisit /oauth/v2/authorize with the session cookies.
+-        let authorizeUrl = `${oauthBaseUrl}/oauth/v2/authorize`
++        let authorizeUrl = new URL('/oauth/v2/authorize', oauthBaseUrl)
+         // Follow redirects manually to find the one with the authorization code
+         for (let i = 0; i < 5; i++) {
+             const reqOptions = {
+@@ -563,39 +608,24 @@ export class RingRestClient {
+                 redirect: 'manual',
+                 headers: {
+                     'User-Agent': 'android:com.ringapp',
+-                    Cookie: cookieJar.getCookieHeader(),
++                    Cookie: cookieJar.getCookieHeader(authorizeUrl),
+                 },
+                 dispatcher: fetchAgent,
+             }
+-            logDebug(`Authorize request ${i}: ${authorizeUrl}`)
+             const response = await fetch(authorizeUrl, reqOptions)
+-            cookieJar.extractFromResponse(response)
++            logDebug(`OAuth authorization attempt ${i + 1}: HTTP ${response.status}`)
++            cookieJar.extractFromResponse(response, authorizeUrl)
+             if (response.status >= 300 && response.status < 400) {
+-                const location = response.headers.get('location')
+-                logDebug(`Authorize redirect ${i}: ${location}`)
+-                if (!location) {
+-                    throw new Error('No location header in authorize redirect')
++                await response.body?.cancel()
++                const target = oauthRedirect(response, authorizeUrl)
++                if (isOAuthCallback(target)) {
++                    return callbackCode(target, state)
+                 }
+-                const redirectUrl = new URL(location, oauthBaseUrl)
+-                const code = redirectUrl.searchParams.get('code')
+-                const returnedState = redirectUrl.searchParams.get('state')
+-                if (code) {
+-                    if (returnedState !== state) {
+-                        throw new Error('State mismatch in OAuth response')
+-                    }
+-                    return code
+-                }
+-                // No code yet — follow this redirect
+-                authorizeUrl = location.startsWith('/')
+-                    ? `${oauthBaseUrl}${location}`
+-                    : location
++                requireOAuthOrigin(target)
++                authorizeUrl = target
+                 continue
+             }
+-            // Not a redirect — log details for debugging
+-            const body = await response.text().catch(() => '')
+-            logDebug(
+-                `Authorize non-redirect response (${response.status}): ${body.substring(0, 1000)}`,
+-            )
++            await response.text().catch(() => '')
+             throw new Error(
+                 `Expected redirect from authorize but got ${response.status}`,
+             )
+@@ -620,6 +650,7 @@ export class RingRestClient {
+         })
+         const tokenOptions = {
+             method: 'POST',
++            redirect: 'manual',
+             headers: {
+                 'Content-Type': 'application/x-www-form-urlencoded',
+                 Accept: 'application/json',
+@@ -630,9 +661,10 @@ export class RingRestClient {
+             dispatcher: fetchAgent,
+         }
+         const response = await fetch(`${oauthBaseUrl}/oauth/token`, tokenOptions)
++        logDebug(`OAuth code exchange: HTTP ${response.status}`)
+         if (!response.ok) {
+-            const error = await responseToError(response)
+-            throw error
++            await response.text().catch(() => '')
++            throw new Error(`OAuth code exchange failed with status ${response.status}`)
+         }
+         const tokenResponse = await response.json()
+         // Clean up PKCE state
+@@ -651,6 +683,7 @@ export class RingRestClient {
+         const response = await requestWithRetry({
+             url: `${oauthBaseUrl}/oauth/token`,
+             method: 'POST',
++            redirect: 'manual',
+             headers: {
+                 'Content-Type': 'application/x-www-form-urlencoded',
+                 Accept: 'application/json',
+@@ -666,39 +699,35 @@ export class RingRestClient {
+         // Track whether we've passed the 2FA stage so we can distinguish
+         // "need 2FA code" errors from post-2FA errors
+         let past2fa = false
++        let stage = 'sign-in page'
++        let code
+         try {
+             if (twoFactorAuthCode && this.pendingPkceState) {
+                 // We have a 2FA code and an existing PKCE session — verify and continue
++                stage = 'two-factor verification'
+                 await this.verify2fa(twoFactorAuthCode)
+                 past2fa = true
+             } else {
+                 // Start fresh PKCE flow
+                 await this.initiatePkceFlow()
+-                await this.submitCredentials()
++                stage = 'credential submission'
++                code = await this.submitCredentials()
+                 // If we reach here without throwing, no 2FA was needed
+                 past2fa = true
+             }
+             // Get the authorization code via redirect
+-            logDebug('Getting authorization code...')
+-            const code = await this.getAuthorizationCode()
+-            logDebug(`Got authorization code: ${code.substring(0, 10)}...`)
++            stage = 'authorization code'
++            code ??= await this.getAuthorizationCode()
+             // Exchange code for tokens
+-            logDebug('Exchanging code for tokens...')
++            stage = 'code exchange'
+             return await this.exchangeCodeForTokens(code)
+-        } catch (error) {
+-            // Re-throw 2FA prompt errors as-is (only when we haven't passed 2FA yet)
++        } catch {
++            // Preserve the prompt without forwarding an upstream error or its cause.
+             if (this.using2fa && this.promptFor2fa && !past2fa) {
+-                throw error
++                throw new Error('Ring sign-in requires a valid two-factor code')
+             }
+-            const authTypeMessage =
+-                    'refreshToken' in this.authOptions
+-                        ? 'refresh token is'
+-                        : 'email and password are',
+-                errorMessage =
+-                    `Failed to fetch oauth token from Ring. Verify that your ${authTypeMessage} correct.` +
+-                    (error.message ? ` (error: ${error.message})` : '')
+-            logError(error)
+-            logError(errorMessage)
++            const errorMessage = 'Failed to fetch OAuth token from Ring. Verify your sign-in details.'
++            logError(`OAuth ${stage} failed`)
+             throw new Error(errorMessage)
+         }
+     }
+@@ -732,7 +761,8 @@ export class RingRestClient {
+                 // Refresh token failed — clear it and try email/password if available
+                 this.refreshToken = undefined
+                 this.authConfig = undefined
+-                logError(e)
++                const status = e?.response?.status
++                logError(Number.isInteger(status) ? `OAuth refresh failed: HTTP ${status}` : 'OAuth refresh failed')
+                 return this.getAuth()
+             }
+         }
+@@ -929,4 +959,3 @@ export class RingRestClient {
+         })
+     }
+ }
+-
+diff --git a/lib/state.js b/lib/state.js
+index 9da148e..d68f003 100644
+--- a/lib/state.js
++++ b/lib/state.js
+@@ -50,8 +50,7 @@ export default new class State {
+                 if (!this.data.discoveryTopics || typeof this.data.discoveryTopics !== 'object' || Array.isArray(this.data.discoveryTopics)) {
+                     this.data.discoveryTopics = {}
+                 }
+-            } catch (err) {
+-                debug(err.message)
++            } catch {
+                 debug(chalk.red('Saved state file exist but could not be parsed!'))
+                 await this.initStateData()
+             }
+@@ -74,10 +73,10 @@ export default new class State {
+             await utils.sleep(1)
+             this.writeScheduled = false
+             try {
+-                await writeFileAtomic(this.file, JSON.stringify(this.data))
++                await writeFileAtomic(this.file, JSON.stringify(this.data), { mode: 0o600 })
+                 debug('Successfully saved updated state file: '+this.file)
+             } catch (err) {
+-                if (err.code === 'EPERM') {
++                if (err.code === 'EPERM' && process.env.RUNMODE !== 'addon') {
+                     // Fallback for filesystems with restrictive ACLs (ZFS on TrueNAS,
+                     // Synology, etc.) where writeFileAtomic fails on chmod/chown.
+                     // Use direct write instead — not atomic but the data is small and
+diff --git a/lib/streamer.js b/lib/streamer.js
+index 2f92c3e..032770b 100644
+--- a/lib/streamer.js
++++ b/lib/streamer.js
+@@ -1,6 +1,8 @@
+ import chalk from 'chalk'
+ import utils from './utils.js'
++import { maskRtspCredentials } from './app-security.js'
+ import { spawn } from 'child_process'
++import { randomBytes } from 'node:crypto'
+ import readline from 'readline'
+ import { WebSocketServer } from 'ws'
+ import { dirname } from 'path'
+@@ -29,6 +31,7 @@ export default new class Streamer {
+         this.wss = false
+         this.socket = false
+         this.cameras = new Map()
++        this.controlToken = randomBytes(32).toString('hex')
+     }
+ 
+     async init(cameras) {
+@@ -56,7 +59,14 @@ export default new class Streamer {
+     }
+ 
+     startControlServer() {
+-        this.wss = new WebSocketServer({ host: '127.0.0.1', port: CONTROL_PORT, path: CONTROL_PATH })
++        this.wss = new WebSocketServer({
++            host: '127.0.0.1',
++            port: CONTROL_PORT,
++            path: CONTROL_PATH,
++            maxPayload: 1024 * 1024,
++            verifyClient: ({ req }) => !req.headers.origin &&
++                req.headers.authorization === `Bearer ${this.controlToken}`
++        })
+ 
+         this.wss.on('connection', (socket) => {
+             debug('The stream helper connected to the control socket')
+@@ -155,8 +165,12 @@ export default new class Streamer {
+             return
+         }
+ 
+-        const { recordingUrl, transcode, description, error } = await camera.getEventRecording()
+-        this.send({ type: 'recording', id: message.id, recordingUrl, transcode, description, error })
++        try {
++            const { recordingUrl, transcode, description, error } = await camera.getEventRecording()
++            this.send({ type: 'recording', id: message.id, recordingUrl, transcode, description, error })
++        } catch {
++            this.send({ type: 'recording', id: message.id, error: 'Could not resolve the event recording.' })
++        }
+     }
+ 
+     // start and stop cover the MQTT stream switch, which turns a camera on with
+@@ -180,12 +194,15 @@ export default new class Streamer {
+         ]
+ 
+         // Credentials go in the environment rather than argv, which any local user can read from the process list
+-        const env = { ...process.env }
++        const env = { ...process.env, RINGSTREAM_CONTROL_TOKEN: this.controlToken }
+         delete env.RING_RTSP_USER
+         delete env.RING_RTSP_PASS
+         if (utils.config().livestream_user && utils.config().livestream_pass) {
+             env.RING_RTSP_USER = utils.config().livestream_user
+             env.RING_RTSP_PASS = utils.config().livestream_pass
++        } else if (process.env.RUNMODE === 'addon') {
++            console.error('RTSP credentials are required; ringstream will not start.')
++            return
+         }
+ 
+         this.process = spawn(helperPath, args, { env, stdio: 'pipe' })
+@@ -204,13 +221,13 @@ export default new class Streamer {
+             if (this.started !== 'shutdown') {
+                 debug('The ringstream helper exited unexpectedly, restarting in 5 seconds...')
+                 await utils.sleep(5)
+-                this.startHelper()
++                if (this.started !== 'shutdown') this.startHelper()
+             }
+         })
+ 
+         for (const stream of [this.process.stdout, this.process.stderr]) {
+             readline.createInterface({ input: stream }).on('line', (line) => {
+-                debug(line.replace(/^(?:(\[.+\]) )?\d{2}:\d{2}:\d{2}\.\d{6} /, (_, prefix) => prefix ? chalk.green(`${prefix} `) : ''))
++                debug(maskRtspCredentials(line).replace(/^(?:(\[.+\]) )?\d{2}:\d{2}:\d{2}\.\d{6} /, (_, prefix) => prefix ? chalk.green(`${prefix} `) : ''))
+             })
+         }
+     }
+diff --git a/lib/web-service.js b/lib/web-service.js
+index b1d19e9..7637a20 100644
+--- a/lib/web-service.js
++++ b/lib/web-service.js
+@@ -1,10 +1,10 @@
++// Based on tsightler/ring-mqtt v5.9.3 (MIT; see the upstream notice).
+ import { RingRestClient } from './ring-client/rest-client.js'
+ import utils from './utils.js'
+ import express from 'express'
+-import bodyParser from 'body-parser'
+-import chalk from 'chalk'
+ import debugModule from 'debug'
+ import { webTemplate } from './web-template.js'
++import { ingressAdminAllowed, ingressOnly, legacyIngressAuthenticated, supervisorRelease } from './app-security.js'
+ 
+ const debug = debugModule('ring-mqtt')
+ 
+@@ -13,115 +13,146 @@ class WebService {
+         this.app = express()
+         this.listener = null
+         this.ringConnected = false
+-        this.routesInitialized = false
+-        this.initializeEventListeners()
+-    }
+-
+-    initializeEventListeners() {
++        this.pendingLogins = new Map()
++        this.setupRoutes()
+         utils.event.on('ring_api_state', async (state) => {
+             this.ringConnected = state === 'connected'
+-
+             if (this.ringConnected && process.env.RUNMODE !== 'addon') {
+                 await this.stop()
+             }
+         })
+     }
+ 
+-    async handleAccountSubmission(req, res, restClient) {
+-        try {
+-            await restClient.getCurrentAuth()
+-            res.json({ success: true })
+-        } catch (error) {
+-            if (restClient.using2fa) {
+-                debug('Username/Password was accepted, waiting for 2FA code to be entered.')
+-                res.json({ requires2fa: true })
+-            } else {
+-                const errorMessage = error.message || 'Null response, you may be temporarily throttled/blocked. Please shut down ring-mqtt and try again in a few hours.'
+-                debug(chalk.red(errorMessage))
+-                res.status(400).json({ error: errorMessage })
+-            }
+-        }
+-    }
+-
+-    async handleCodeSubmission(req, res, restClient) {
+-        try {
+-            const generatedToken = await restClient.getAuth(req.body.code)
+-            if (generatedToken) {
+-                utils.event.emit('generated_token', generatedToken.refresh_token)
+-                res.json({ success: true })
+-            } else {
+-                const errorMessage = 'Failed to generate authentication token, please verify the code and try again.'
+-                debug(chalk.red(errorMessage))
+-                res.status(400).json({ error: errorMessage })
+-            }
+-        } catch (error) {
+-            const errorMessage = error.message || 'The 2FA code was not accepted, please verify the code and try again.'
+-            debug(chalk.red(errorMessage))
+-            res.status(400).json({ error: errorMessage })
+-        }
+-    }
+-
+     setupRoutes() {
+-        let restClient
+-        this.app.use(bodyParser.urlencoded({ extended: false }))
+-        this.app.use(bodyParser.json())
+-
+-        const router = express.Router()
+-
+-        router.get('/get-state', (req, res) => {
+-            res.json({
+-                connected: this.ringConnected,
+-                displayName: this.displayName
++        this.app.disable('x-powered-by')
++        if (process.env.RUNMODE === 'addon') {
++            this.app.use(ingressOnly)
++            this.app.get('/healthz', (req, res) => res.sendStatus(204))
++            this.app.use((req, res, next) => {
++                const version = process.env.RING_SUPERVISOR_VERSION
++                const release = supervisorRelease(version)
++                if (release >= 202612) {
++                    const user = req.get('X-Remote-User-Id')
++                    if (req.headersDistinct['x-remote-user-id']?.length === 1 &&
++                        ingressAdminAllowed(version, user, req.get('X-Remote-User-Groups'))) {
++                        res.locals.loginIdentity = user
++                        return next()
++                    }
++                } else if (release > 0) {
++                    const password = utils.config()?.legacy_ingress_password
++                    if (typeof password === 'string' && password.length >= 24) {
++                        if (legacyIngressAuthenticated(req.get('Authorization'), password)) {
++                            res.locals.loginIdentity = 'app-admin'
++                            return next()
++                        }
++                        res.set('WWW-Authenticate', 'Basic realm="Ring-MQTT app"')
++                        return res.sendStatus(401)
++                    }
++                }
++                return res.sendStatus(403)
+             })
++        }
++        this.app.use(express.urlencoded({ extended: false, limit: '8kb', parameterLimit: 4, inflate: false }))
++        this.app.use(express.json({ limit: '8kb', inflate: false }))
++
++        this.app.get('/get-state', (req, res) => {
++            res.json({ connected: this.ringConnected, displayName: this.displayName })
+         })
+ 
+-        router.post('/submit-account', async (req, res) => {
+-            restClient = new RingRestClient({
+-                email: req.body.email,
+-                password: req.body.password,
++        this.app.post('/submit-account', async (req, res) => {
++            const user = this.loginUser(req, res.locals.loginIdentity)
++            const { email, password } = req.body ?? {}
++            if (!user || typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
++                return res.status(400).json({ error: 'Invalid account submission.' })
++            }
++            this.pendingLogins.delete(user)
++            const client = new RingRestClient({
++                email,
++                password,
+                 controlCenterDisplayName: this.displayName,
+                 systemId: this.systemId
+             })
+-            await this.handleAccountSubmission(req, res, restClient)
++            const login = { client }
++            this.pendingLogins.set(user, login)
++            setTimeout(() => {
++                if (this.pendingLogins.get(user) === login) this.pendingLogins.delete(user)
++            }, 5 * 60_000).unref()
++            try {
++                const token = (await client.getCurrentAuth()).refresh_token
++                if (this.pendingLogins.get(user) === login && token) {
++                    utils.event.emit('generated_token', token)
++                    return res.json({ success: true })
++                }
++            } catch {
++                if (this.pendingLogins.get(user) === login && client.using2fa) {
++                    login.requires2fa = true
++                    return res.json({ requires2fa: true })
++                }
++            } finally {
++                client.clearTimeouts()
++                if (!client.using2fa && this.pendingLogins.get(user) === login) {
++                    this.pendingLogins.delete(user)
++                }
++            }
++            return res.status(400).json({ error: 'Ring sign-in failed. Check your credentials and try again.' })
+         })
+ 
+-        router.post('/submit-code', async (req, res) => {
+-            await this.handleCodeSubmission(req, res, restClient)
++        this.app.post('/submit-code', async (req, res) => {
++            const user = this.loginUser(req, res.locals.loginIdentity)
++            const { code } = req.body ?? {}
++            const login = user && this.pendingLogins.get(user)
++            if (!login?.requires2fa || typeof code !== 'string' || !code) {
++                return res.status(400).json({ error: 'No active sign-in. Start signing in again.' })
++            }
++            if (login.submitting) {
++                return res.status(409).json({ error: 'A code is already being checked.' })
++            }
++            login.submitting = true
++            try {
++                const token = (await login.client.getAuth(code)).refresh_token
++                if (this.pendingLogins.get(user) === login && token) {
++                    this.pendingLogins.delete(user)
++                    utils.event.emit('generated_token', token)
++                    return res.json({ success: true })
++                }
++            } catch {
++                // Ring responses may contain confidential request details.
++            } finally {
++                login.submitting = false
++            }
++            return res.status(400).json({ error: 'Ring did not accept the code.' })
+         })
+ 
+-        // Mount router at base URL
+-        this.app.use('/', router)
+-
+-        // Serve the static HTML
+-        this.app.get(/.*/, (req, res) => {
+-            res.send(webTemplate)
++        this.app.get(/.*/, (req, res) => res.send(webTemplate))
++        this.app.use((error, req, res, next) => {
++            if (res.headersSent) return next(error)
++            const status = error.status >= 400 && error.status < 500 ? error.status : 500
++            res.status(status).json({ error: 'The request could not be processed.' })
+         })
+     }
+ 
+-    async start(systemId) {
+-        if (this.listener) {
+-            return
+-        }
++    loginUser(req, identity = '') {
++        const nonce = req.get('X-Ring-Mqtt-Login')
++        if (!nonce || !/^[a-f0-9]{32}$/.test(nonce)) return undefined
++        const fetchSite = req.get('Sec-Fetch-Site')
++        if (fetchSite && fetchSite !== 'same-origin') return undefined
++        return `${identity}:${nonce}`
++    }
+ 
++    async start(systemId) {
++        if (this.listener) return
+         this.systemId = systemId
+         this.displayName = `${process.env.RUNMODE === 'addon' ? 'ring-mqtt-addon' : 'ring-mqtt'}-${systemId.slice(-5)}`
+-
+-        if (!this.routesInitialized) {
+-            this.setupRoutes()
+-            this.routesInitialized = true
+-        }
+-
+-        this.listener = this.app.listen(55123, () => {
+-            debug('Successfully started the ring-mqtt web UI')
+-        })
++        this.listener = this.app.listen(55123, () => debug('Successfully started the ring-mqtt web UI'))
+     }
+ 
+     async stop() {
+         if (this.listener) {
+             await this.listener.close()
+             this.listener = null
++            this.pendingLogins.clear()
+         }
+     }
+ }
+ 
+-export default new WebService()
+\ No newline at end of file
++export default new WebService()
+diff --git a/ringstream/control.go b/ringstream/control.go
+index e81d74e..a099fdd 100644
+--- a/ringstream/control.go
++++ b/ringstream/control.go
+@@ -1,8 +1,11 @@
+ package main
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"log"
++	"net/http"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -108,10 +111,25 @@ func (c *control) run(stop <-chan struct{}) {
+ }
+ 
+ func (c *control) connect(stop <-chan struct{}) error {
+-	conn, _, err := websocket.DefaultDialer.Dial(c.url, nil)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	go func() {
++		select {
++		case <-stop:
++			cancel()
++		case <-ctx.Done():
++		}
++	}()
++	headers := make(http.Header)
++	if token := os.Getenv("RINGSTREAM_CONTROL_TOKEN"); token != "" {
++		headers.Set("Authorization", "Bearer "+token)
++	}
++	conn, _, err := websocket.DefaultDialer.DialContext(ctx, c.url, headers)
+ 	if err != nil {
+ 		return err
+ 	}
++	stopClosing := context.AfterFunc(ctx, func() { _ = conn.Close() })
++	defer stopClosing()
+ 	c.lg.Printf("control: connected to %s", c.url)
+ 
+ 	c.writeMu.Lock()
+@@ -265,7 +283,7 @@ func (c *control) activateEvent(ffmpegPath string) activateEventFunc {
+ 		m, err := c.request("recording_request", path)
+ 		if err != nil {
+ 			c.reportState(path, "failed")
+-			return eventInfo{}, err
++			return eventInfo{}, fmt.Errorf("could not resolve recording for %s", path)
+ 		}
+ 		if m.RecordingURL == "" {
+ 			c.reportState(path, "failed")
+diff --git a/ringstream/event.go b/ringstream/event.go
+index aa579af..5144bf8 100644
+--- a/ringstream/event.go
++++ b/ringstream/event.go
+@@ -1,9 +1,10 @@
+ package main
+ 
+ import (
+-	"bufio"
++	"crypto/rand"
+ 	"fmt"
+ 	"net"
++	"net/url"
+ 	"os/exec"
+ 	"strings"
+ 	"sync"
+@@ -55,14 +56,12 @@ func (s *streamServer) runEvent(ss *servedStream) {
+ 	ss.mu.Lock()
+ 	ss.lg = newSessionLogger(info.name)
+ 	lg := ss.lg
++	ss.publishToken = rand.Text()
++	publishURL := s.loopbackURL(ss.path, ss.publishToken)
+ 	ss.mu.Unlock()
+ 
+-	publishURL := s.loopbackURL(ss.path)
+-
+-	// Without these ffmpeg's progress counter arrives as a line per update and
+-	// buries anything worth reading.
+ 	args := []string{
+-		"-hide_banner", "-loglevel", "warning", "-nostats",
++		"-nostdin", "-loglevel", "quiet",
+ 		"-re", "-i", info.recordingURL,
+ 		"-map", "0:v", "-map", "0:a", "-map", "0:a",
+ 	}
+@@ -85,29 +84,13 @@ func (s *streamServer) runEvent(ss *servedStream) {
+ 		publishURL)
+ 
+ 	cmd := exec.Command(info.ffmpegPath, args...)
+-	stderr, err := cmd.StderrPipe()
+-	if err != nil {
+-		ss.finish(fmt.Errorf("ffmpeg stderr for %s: %w", ss.path, err))
+-		return
+-	}
++	// FFmpeg diagnostics can echo signed input URLs and internal credentials.
++	// Report playback status and exit errors below, without copying stderr.
+ 	if err := cmd.Start(); err != nil {
+ 		ss.finish(fmt.Errorf("start ffmpeg for %s: %w", ss.path, err))
+ 		return
+ 	}
+ 
+-	// ffmpeg's output was previously discarded, so a recording that failed to
+-	// play gave no clue why.
+-	goSafe(lg, "event ffmpeg output", func() {
+-		sc := bufio.NewScanner(stderr)
+-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+-		sc.Split(scanLinesCR)
+-		for sc.Scan() {
+-			if line := strings.TrimSpace(sc.Text()); line != "" {
+-				lg.Printf("ffmpeg: %s", line)
+-			}
+-		}
+-	}, nil)
+-
+ 	what := info.description
+ 	if what == "" {
+ 		what = "a recorded event"
+@@ -153,6 +136,9 @@ func (s *streamServer) runEvent(ss *servedStream) {
+ 			info.state("failed")
+ 		}
+ 		return
++	case <-ss.stop:
++		ss.finish(fmt.Errorf("playback stopped before publishing %s", ss.path))
++		return
+ 	}
+ 
+ 	select {
+@@ -168,19 +154,17 @@ func (s *streamServer) runEvent(ss *servedStream) {
+ 	}
+ }
+ 
+-// loopbackURL is where ffmpeg publishes. The server may listen on every
+-// interface, so the host is pinned to loopback rather than taken from the
+-// listen address.
+-func (s *streamServer) loopbackURL(path string) string {
++const publisherUser = "ringstream-publisher"
++
++// loopbackURL keeps the private publisher on loopback even when readers use LAN.
++func (s *streamServer) loopbackURL(path, password string) string {
+ 	_, port, err := net.SplitHostPort(s.srv.RTSPAddress)
+ 	if err != nil || port == "" {
+ 		port = "8554"
+ 	}
+-	auth := ""
+-	if s.user != "" || s.pass != "" {
+-		auth = s.user + ":" + s.pass + "@"
+-	}
+-	return fmt.Sprintf("rtsp://%s127.0.0.1:%s/%s", auth, port, path)
++	u := url.URL{Scheme: "rtsp", Host: net.JoinHostPort("127.0.0.1", port), Path: "/" + path,
++		User: url.UserPassword(publisherUser, password)}
++	return u.String()
+ }
+ 
+ func isEventPath(path string) bool {
+@@ -191,20 +175,25 @@ func isEventPath(path string) bool {
+ 
+ // OnAnnounce accepts the tracks ffmpeg is about to publish for an event.
+ func (s *streamServer) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+-	if !s.authorized(ctx.Conn, ctx.Request) {
+-		return &base.Response{StatusCode: base.StatusUnauthorized}, liberrors.ErrServerAuth{}
+-	}
+-
+ 	path := streamPath(ctx.Path)
+ 	s.mu.Lock()
++	defer s.mu.Unlock()
+ 	ss := s.streams[path]
+-	s.mu.Unlock()
+-
+-	// Only a playback this server started may publish. Without this the server
+-	// would accept a stream from anything that can reach the port.
+ 	if ss == nil || !isEventPath(path) {
+-		s.lg.Printf("refusing to publish %s: nothing is waiting for it", path)
+-		return &base.Response{StatusCode: base.StatusNotFound}, fmt.Errorf("no playback waiting for %s", path)
++		return &base.Response{StatusCode: base.StatusUnauthorized}, liberrors.ErrServerAuth{}
++	}
++	ss.mu.Lock()
++	defer ss.mu.Unlock()
++	if !ss.authorizedPublisher(ctx.Conn, ctx.Request) {
++		return &base.Response{StatusCode: base.StatusUnauthorized}, liberrors.ErrServerAuth{}
++	}
++	select {
++	case <-ss.stop:
++		return &base.Response{StatusCode: base.StatusNotFound}, nil
++	default:
++	}
++	if ss.publisher != nil {
++		return &base.Response{StatusCode: base.StatusBadRequest}, nil
+ 	}
+ 
+ 	stream := &gortsplib.ServerStream{
+@@ -215,30 +204,36 @@ func (s *streamServer) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*b
+ 		return &base.Response{StatusCode: base.StatusInternalServerError}, err
+ 	}
+ 
+-	ss.mu.Lock()
+ 	ss.stream = stream
+ 	ss.publisher = ctx.Session
+-	ss.mu.Unlock()
+-
+-	s.mu.Lock()
+ 	s.publishers[ctx.Session] = ss
+-	s.mu.Unlock()
+ 
+ 	ss.finish(nil)
+ 	return &base.Response{StatusCode: base.StatusOK}, nil
+ }
+ 
++// Caller holds ss.mu for the initial ANNOUNCE. SETUP and RECORD only read
++// the immutable token after the session is registered in s.publishers.
++func (ss *servedStream) authorizedPublisher(conn *gortsplib.ServerConn, request *base.Request) bool {
++	peer, ok := conn.NetConn().RemoteAddr().(*net.TCPAddr)
++	return ok && peer.IP.IsLoopback() && ss.publishToken != "" &&
++		conn.VerifyCredentials(request, publisherUser, ss.publishToken)
++}
++
++func (s *streamServer) publisher(session *gortsplib.ServerSession) *servedStream {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.publishers[session]
++}
++
+ // OnRecord forwards everything the publisher sends to the readers, running
+ // video packets through the same frame assembly and resync gate used for live
+ // streams so corrupt or incomplete frames in a recording are never handed to
+ // downstream hardware decoders.
+ func (s *streamServer) OnRecord(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
+-	path := streamPath(ctx.Path)
+-	s.mu.Lock()
+-	ss := s.streams[path]
+-	s.mu.Unlock()
+-	if ss == nil {
+-		return &base.Response{StatusCode: base.StatusNotFound}, fmt.Errorf("nothing to record into for %s", path)
++	ss := s.publisher(ctx.Session)
++	if ss == nil || ss.path != streamPath(ctx.Path) || !ss.authorizedPublisher(ctx.Conn, ctx.Request) {
++		return &base.Response{StatusCode: base.StatusUnauthorized}, liberrors.ErrServerAuth{}
+ 	}
+ 
+ 	var (
+diff --git a/ringstream/event_test.go b/ringstream/event_test.go
+index af2d67d..090026c 100644
+--- a/ringstream/event_test.go
++++ b/ringstream/event_test.go
+@@ -3,6 +3,14 @@ package main
+ import (
+ 	"bytes"
+ 	"log"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -24,6 +32,102 @@ func testMedias() []*description.Media {
+ 	}}
+ }
+ 
++func TestEventReaderCannotPublish(t *testing.T) {
++	s := newStreamServer(log.New(&bytes.Buffer{}, "", 0), "127.0.0.1:18992", "reader", "synthetic/password", nil)
++	if err := s.start(); err != nil {
++		t.Fatal(err)
++	}
++	defer s.close()
++	s.addForTest("cam_event")
++	s.streams["cam_event"].publishToken = "synthetic-publisher-secret"
++	client := &gortsplib.Client{}
++	if err := client.StartRecording("rtsp://reader:synthetic%2Fpassword@127.0.0.1:18992/cam_event", &description.Session{Medias: testMedias()}); err == nil {
++		client.Close()
++		t.Fatal("RTSP read credentials also authorized publishing")
++	}
++}
++
++func TestFFmpegEventPlaybackWithSlashCredentials(t *testing.T) {
++	ffmpeg, err := exec.LookPath("ffmpeg")
++	if err != nil {
++		t.Skip("FFmpeg is required for actual event playback")
++	}
++	dir := t.TempDir()
++	recording := filepath.Join(dir, "synthetic.mp4")
++	if output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
++		"-i", "testsrc2=size=128x72:rate=12", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
++		"-t", "3", "-c:v", "libx264", "-g", "12", "-c:a", "aac", recording).CombinedOutput(); err != nil {
++		t.Fatalf("create synthetic recording: %v: %s", err, output)
++	}
++	httpSource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/recording.mp4" {
++			http.NotFound(w, r)
++			return
++		}
++		http.ServeFile(w, r, recording)
++	}))
++	defer httpSource.Close()
++	s := newStreamServer(log.New(&bytes.Buffer{}, "", 0), "127.0.0.1:0", "reader", "synthetic/p@ss", nil)
++	var listener net.Listener
++	s.srv.Listen = func(network, address string) (net.Listener, error) {
++		listener, err = net.Listen(network, address)
++		if err == nil {
++			s.srv.RTSPAddress = listener.Addr().String()
++		}
++		return listener, err
++	}
++	s.activateEvent = func(path string) (eventInfo, error) {
++		return eventInfo{ffmpegPath: ffmpeg, recordingURL: httpSource.URL + "/recording.mp4?signature=SYNTHETIC_SUCCESS"}, nil
++	}
++	if err := s.start(); err != nil {
++		t.Fatal(err)
++	}
++	defer s.close()
++	readURL := url.URL{Scheme: "rtsp", Host: listener.Addr().String(), Path: "/camera_event",
++		User: url.UserPassword("reader", "synthetic/p@ss")}
++	out := filepath.Join(dir, "decoded.yuv")
++	if output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
++		"-i", readURL.String(), "-frames:v", "2", "-pix_fmt", "yuv420p", "-f", "rawvideo", out).CombinedOutput(); err != nil {
++		t.Fatalf("decode event: %v: %s", err, output)
++	}
++	info, err := os.Stat(out)
++	if err != nil || info.Size() != 2*128*72*3/2 {
++		t.Fatal("RTSP recording did not yield two decoded frames", err)
++	}
++}
++
++func TestFailedEventDoesNotLogSignedURL(t *testing.T) {
++	ffmpeg, err := exec.LookPath("ffmpeg")
++	if err != nil {
++		t.Skip("FFmpeg is required for actual error-path diagnostics")
++	}
++	httpSource := httptest.NewServer(http.NotFoundHandler())
++	defer httpSource.Close()
++	s := newStreamServer(log.New(&bytes.Buffer{}, "", 0), "127.0.0.1:0", "", "", nil)
++	const marker = "SYNTHETIC_SIGNED_RECORDING"
++	signed := httpSource.URL + "/missing.mp4?signature=" + marker
++	s.activateEvent = func(string) (eventInfo, error) {
++		return eventInfo{ffmpegPath: ffmpeg, recordingURL: signed}, nil
++	}
++	out, err := os.CreateTemp(t.TempDir(), "stderr")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer out.Close()
++	original := os.Stderr
++	defer func() { os.Stderr = original }()
++	os.Stderr = out
++	ss := &servedStream{path: "camera_event", done: make(chan struct{}), stop: make(chan struct{})}
++	s.runEvent(ss)
++	if ss.err == nil || !strings.Contains(ss.err.Error(), "ffmpeg ended") {
++		t.Fatal("expected a safe status for failed playback", ss.err)
++	}
++	diagnostics, err := os.ReadFile(out.Name())
++	if err != nil || strings.Contains(string(diagnostics), marker) || strings.Contains(string(diagnostics), signed) {
++		t.Fatal("signed recording URL reached diagnostics", err)
++	}
++}
++
+ // SETUP arrives from publishers as well as readers, and gortsplib panics inside
+ // its own session goroutine if a publisher's SETUP is answered with a stream.
+ // That panic happens in library-owned goroutines, so nothing in this codebase
+@@ -40,12 +144,23 @@ func TestEventPublisherCanAnnounceAndRecord(t *testing.T) {
+ 	// Playback is already under way as far as the server is concerned; ffmpeg
+ 	// is what connects to publish into it.
+ 	ss := s.addForTest("cam_event")
++	ss.publishToken = "synthetic/publisher:password"
+ 
+ 	pub := &gortsplib.Client{}
+-	if err := pub.StartRecording("rtsp://"+addr+"/cam_event", &description.Session{Medias: testMedias()}); err != nil {
++	publishURL := s.loopbackURL(ss.path, ss.publishToken)
++	if err := pub.StartRecording(publishURL, &description.Session{Medias: testMedias()}); err != nil {
+ 		t.Fatalf("publisher could not announce and record: %v", err)
+ 	}
+ 	defer pub.Close()
++	original := ss.serverStream()
++	second := &gortsplib.Client{}
++	if err := second.StartRecording(publishURL, &description.Session{Medias: testMedias()}); err == nil {
++		second.Close()
++		t.Fatal("second publisher replaced an already active playback")
++	}
++	if ss.serverStream() != original {
++		t.Fatal("first publisher's stream was replaced")
++	}
+ 
+ 	// finish is what releases a DESCRIBE waiting on the playback.
+ 	select {
+diff --git a/ringstream/go.mod b/ringstream/go.mod
+index 8f320b6..7155ef4 100644
+--- a/ringstream/go.mod
++++ b/ringstream/go.mod
+@@ -4,7 +4,7 @@ go 1.25.0
+ 
+ require (
+ 	github.com/google/uuid v1.6.0
+-	github.com/gorilla/websocket v1.5.3
++	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+ 	github.com/pion/interceptor v0.1.47
+ 	github.com/pion/rtcp v1.2.17
+ 	github.com/pion/rtp v1.10.5
+diff --git a/ringstream/go.sum b/ringstream/go.sum
+index e9da1e3..4a989cd 100644
+--- a/ringstream/go.sum
++++ b/ringstream/go.sum
+@@ -6,6 +6,8 @@ github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+ github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
+ github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
++github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 h1:PYKzliEgITjLJoJqbV90S0YRaG8LNAsICH6fp6MApC0=
++github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4/go.mod h1:r4w70xmWCQKmi1ONH4KIaBptdivuRPyosB9RmPlGEwA=
+ github.com/pion/datachannel v1.6.2 h1:7EXQ8TH3vTouBUdRWYbcX2edSx9Yj6k5zl5P+qyxEPc=
+ github.com/pion/datachannel v1.6.2/go.mod h1:pzbdAZvyGtXbcHM1hBbsFaOTf40lZizU/dNlvVOak6E=
+ github.com/pion/dtls/v3 v3.1.5 h1:9xJtVsHwMYeSjPp5Hh1FTis4DchnQWtnOa5o+6ygqfc=
+diff --git a/ringstream/server.go b/ringstream/server.go
+index 3fe52c8..6229e05 100644
+--- a/ringstream/server.go
++++ b/ringstream/server.go
+@@ -74,9 +74,10 @@ type servedStream struct {
+ 	playing     chan struct{}
+ 	playingOnce sync.Once
+ 
+-	stop      chan struct{}
+-	stopOnce  sync.Once
+-	publisher *gortsplib.ServerSession
++	stop         chan struct{}
++	stopOnce     sync.Once
++	publisher    *gortsplib.ServerSession
++	publishToken string
+ 
+ 	mu      sync.Mutex
+ 	readers int
+@@ -121,11 +122,12 @@ func (s *streamServer) start() error {
+ 
+ func (s *streamServer) close() {
+ 	s.mu.Lock()
+-	for _, ss := range s.streams {
+-		ss.shutdown()
+-	}
++	active := s.streams
+ 	s.streams = map[string]*servedStream{}
+ 	s.mu.Unlock()
++	for _, ss := range active {
++		ss.shutdown()
++	}
+ 	s.srv.Close()
+ }
+ 
+@@ -333,9 +335,6 @@ func (s *streamServer) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*b
+ }
+ 
+ func (s *streamServer) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+-	if !s.authorized(ctx.Conn, ctx.Request) {
+-		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
+-	}
+ 
+ 	// SETUP arrives from publishers as well as readers. gortsplib requires a nil
+ 	// stream for a publisher and panics inside its own session goroutine if it
+@@ -343,8 +342,15 @@ func (s *streamServer) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Re
+ 	// obtain: the publisher is ffmpeg feeding a playback that is already
+ 	// running, not somebody asking for one to start.
+ 	if ctx.Session.State() == gortsplib.ServerSessionStatePreRecord {
++		ss := s.publisher(ctx.Session)
++		if ss == nil || !ss.authorizedPublisher(ctx.Conn, ctx.Request) {
++			return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
++		}
+ 		return &base.Response{StatusCode: base.StatusOK}, nil, nil
+ 	}
++	if !s.authorized(ctx.Conn, ctx.Request) {
++		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
++	}
+ 
+ 	ss, err := s.obtain(streamPath(ctx.Path))
+ 	if err != nil {

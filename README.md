@@ -1,29 +1,15 @@
-# Ring-MQTT Home Assistant Add-on Repository
+# Ring-MQTT für Home Assistant – Teststand
 
-A Home Assistant add-on repository containing:
+Ring-MQTT bindet Ring-Geräte über MQTT in Home Assistant ein und stellt unterstützte Kamera-Streams über RTSP bereit. Dieses Repository enthält die Home-Assistant-App **Ring-MQTT with Video Streaming (Test)** und einen optionalen [go2rtc-Companion](go2rtc-hevc-fix/DOCS.md).
 
-## [Ring-MQTT with Video Streaming](ring-mqtt/)
+**Stand `2026.12.1`: lokale Prüfung.** Es gibt keinen freigegebenen öffentlichen Kanal. Image-, Supervisor- und Gerätetests haben getrennte Abnahmestände; siehe [Testbericht](docs/TEST-REPORT.md).
 
-Integrate Ring devices into Home Assistant via MQTT, with live and recorded
-video served over RTSP. This is the main add-on — see
-[ring-mqtt/DOCS.md](ring-mqtt/DOCS.md).
+## Lokal testen
 
-## [go2rtc-hevc-fix](go2rtc-hevc-fix/)
+Auf einem vorgesehenen HA-OS-Testsystem die App-Ordner aus einem geprüften Commit einzeln unter `local_apps` bereitstellen. Repository-Quellstand und vorhandenen MQTT-Broker prüfen. Im App-Store nach Änderungen suchen, dann die gewünschte **Test**-App installieren. Ring-MQTT braucht einen MQTT-Broker und startet die Ring-Anmeldung über **Weboberfläche öffnen** in Home Assistant.
 
-A drop-in replacement for the official go2rtc add-on that adds a single fix:
-HEVC RTP aggregation-packet handling (upstream go2rtc
-[PR #2296](https://github.com/AlexxIT/go2rtc/pull/2296)). Without it, HEVC
-cameras whose RTSP source is wrapped in ffmpeg — including Ring cameras served
-through the add-on above — freeze after a second or two or show a green screen in
-Home Assistant. It is temporary, until the fix ships in a go2rtc release. See
-[go2rtc-hevc-fix/DOCS.md](go2rtc-hevc-fix/DOCS.md).
+- [Ring-MQTT-Optionen](ring-mqtt/DOCS.md) · [Migration, Backup, Rollback und Doorbell-2-Prüfraster](docs/MIGRATION.md)
+- [Sicherheitsbewertung](docs/SECURITY-ASSESSMENT.md) · [Threat Model](docs/THREAT-MODEL.md) · [Architektur](docs/ARCHITECTURE.md)
+- [Wartungs- und Freigabeprozess](docs/UPSTREAM-STRATEGY.md) · [Sicherheitsmeldung](SECURITY.md) · [Änderungen](CHANGELOG.md)
 
-## Installing
-
-In Home Assistant: **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, add
-
-```
-https://github.com/tsightler/ring-mqtt-ha-addon
-```
-
-then install either add-on from the store.
+Ring-MQTT verwendet die Ring-Cloud für Anmeldung und Medien. Die App macht aus einer Ring-Kamera keine dauerhaft streamende Überwachungskamera. Funktionen, unterstützte Geräte und Grenzen beschreibt die [Ring-MQTT-Dokumentation](https://github.com/tsightler/ring-mqtt/wiki).
