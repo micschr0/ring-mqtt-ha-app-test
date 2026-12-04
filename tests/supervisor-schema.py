@@ -48,46 +48,36 @@ rating = load_symbol(
     "utils.py", "rating_security", {**vars(const), "Capabilities": Capabilities, "AppModel": object}
 )
 SCHEMA_REPOSITORY_CONFIG(yaml.safe_load((app_root / "repository.yaml").read_text()))
-slugs = set()
-for app_name, score, architectures in (
-    ("ring-mqtt", 7, {"amd64", "aarch64", "armhf", "armv7"}),
-    ("go2rtc-hevc-fix", 6, {"amd64", "aarch64", "armv7"}),
-):
-    path = f"{app_name}/config.yaml"
-    baseline = subprocess.check_output(
-        ["git", "show", f"{BASELINE}:{path}"], cwd=app_root, text=True
+path = "ring-mqtt/config.yaml"
+baseline = subprocess.check_output(["git", "show", f"{BASELINE}:{path}"], cwd=app_root, text=True)
+baseline_config = SCHEMA_APP_CONFIG(yaml.safe_load(baseline))
+candidate_config = SCHEMA_APP_CONFIG(yaml.safe_load((app_root / path).read_text()))
+assert candidate_config["slug"].endswith("_test")
+dockerfile = (app_root / "ring-mqtt/Dockerfile").read_text()
+assert re.search(rf"^ARG BUILD_VERSION={re.escape(candidate_config['version'])}$", dockerfile, re.M)
+for state, config in (("baseline", baseline_config), ("test", candidate_config)):
+    assert sorted(config["arch"]) == ["aarch64", "amd64", "armhf", "armv7"], f"Architecture drift in {state} {path}"
+    app = SimpleNamespace(
+        data=config,
+        apparmor=const.SECURITY_DEFAULT,
+        with_ingress=config["ingress"],
+        host_network=config["host_network"],
+        access_auth_api=config["auth_api"],
+        signed=False,
+        privileged=config.get("privileged", []),
+        with_kernel_modules=config["kernel_modules"],
+        hassio_role=config["hassio_role"],
+        host_pid=config["host_pid"],
+        host_uts=config["host_uts"],
+        access_docker_api=config["docker_api"],
+        with_full_access=config["full_access"],
     )
-    baseline_config = SCHEMA_APP_CONFIG(yaml.safe_load(baseline))
-    candidate_config = SCHEMA_APP_CONFIG(yaml.safe_load((app_root / path).read_text()))
-    for state, config in (("baseline", baseline_config), ("test", candidate_config)):
-        assert sorted(config["arch"]) == sorted(architectures), f"Architecture drift in {state} {path}"
-        if state == "test":
-            assert config["slug"] not in slugs
-            assert config["slug"].endswith("_test")
-            slugs.add(config["slug"])
-            dockerfile = (app_root / app_name / "Dockerfile").read_text()
-            assert re.search(rf"^ARG BUILD_VERSION={re.escape(config['version'])}$", dockerfile, re.M)
-        app = SimpleNamespace(
-            data=config,
-            apparmor=const.SECURITY_DEFAULT,
-            with_ingress=config["ingress"],
-            host_network=config["host_network"],
-            access_auth_api=config["auth_api"],
-            signed=False,
-            privileged=config.get("privileged", []),
-            with_kernel_modules=config["kernel_modules"],
-            hassio_role=config["hassio_role"],
-            host_pid=config["host_pid"],
-            host_uts=config["host_uts"],
-            access_docker_api=config["docker_api"],
-            with_full_access=config["full_access"],
-        )
-        assert rating(app) == score
-        print(state, config["slug"], config["version"], config["arch"], config["map"], score)
+    assert rating(app) == 7
+    print(state, config["slug"], config["version"], config["arch"], config["map"], 7)
 
 versions = list(map(AwesomeVersion, ["2026.12.1", "2026.12.2", "2026.12.10", "2027.1.1"]))
 assert all(left < right for left, right in zip(versions, versions[1:]))
-print("Supervisor manifests declare all 4 Ring-MQTT and 3 Companion architectures; CalVer ordering verified")
+print("Supervisor manifest declares all 4 Ring-MQTT architectures; CalVer ordering verified")
 
 for image in ("tsightler/ring-mqtt:5.9.3", "tsightler/ring-mqtt@sha256:" + "0" * 64):
     try:

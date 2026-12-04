@@ -9,7 +9,7 @@ fi
 
 fail() { echo "$*" >&2; exit 1; }
 full=false
-tools=(git docker python3 tar curl ip ss timeout sha256sum realpath)
+tools=(git docker python3 tar ip timeout sha256sum realpath)
 if [[ $mode == --full-matrix ]]; then
     full=true
     tools+=(skopeo jq)
@@ -31,10 +31,6 @@ docker network inspect bridge >/dev/null
 platforms=(linux/amd64)
 if [[ $full == true ]]; then
     platforms+=(linux/arm64 linux/arm/v6 linux/arm/v7)
-fi
-listeners=$(ss -H -lntu '( sport = :1984 or sport = :1985 or sport = :8443 or sport = :8554 or sport = :8555 )')
-if [[ -n $listeners ]]; then
-    fail "The test listener ports are already in use"
 fi
 ip -j -4 route show table all | python3 -c '
 import ipaddress, json, sys
@@ -145,9 +141,9 @@ import_oci() {
 }
 
 build_and_test() {
-    local app=$1 arch=$2 platform=$3 bundle=$4
+    local arch=$1 platform=$2 bundle=$3
     local version image
-    version=$(sed -n 's/^version: "\([^"]*\)"$/\1/p' "$app/config.yaml")
+    version=$(sed -n 's/^version: "\([^"]*\)"$/\1/p' ring-mqtt/config.yaml)
     [[ $version =~ ^[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*$ ]]
     local build_args=(--progress plain --platform "$platform"
         --build-arg "BUILD_VERSION=$version" --build-arg "BUILD_REVISION=$revision"
@@ -156,14 +152,14 @@ build_and_test() {
         # The OCI name is archive metadata for attestation subjects; it is never imported as a tag.
         timeout 60m docker buildx build --builder "$builder" "${build_args[@]}" \
             --provenance=mode=min --sbom="generator=$scanner" \
-            --output "type=oci,dest=$bundle/image.oci.tar,name=ring-host/$app:$version-$arch,compression=gzip,force-compression=true" \
-            "$app"
+            --output "type=oci,dest=$bundle/image.oci.tar,name=ring-host/ring-mqtt:$version-$arch,compression=gzip,force-compression=true" \
+            ring-mqtt
         import_oci "$platform" "$bundle"
         image=$(sed -n 's/^Loaded image ID: //p' "$bundle/docker-load.log")
     else
         # The Docker driver's exporter reports the local store's ID (config or manifest digest).
         timeout 60m docker buildx build --builder default "${build_args[@]}" \
-            --output type=image --provenance=false --metadata-file "$bundle/build.json" "$app"
+            --output type=image --provenance=false --metadata-file "$bundle/build.json" ring-mqtt
         image=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$bundle/build.json")
     fi
     [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Build or import did not report one full image ID"
@@ -191,40 +187,36 @@ PY
     docker run --rm --pull never --platform "$platform" --network none --entrypoint /bin/cat \
         "$image" /lib/apk/db/installed > "$bundle/apk-installed.txt"
     [[ -s $bundle/apk-installed.txt ]]
-    if [[ $app == ring-mqtt ]]; then
-        docker run --rm --pull never --platform "$platform" --network none --entrypoint /usr/local/bin/node \
-            "$image" --version | grep -Fx v22.23.5
-        docker run --rm --pull never --platform "$platform" --network none --entrypoint /usr/bin/ffmpeg \
-            "$image" -hide_banner -encoders > "$bundle/encoders.txt"
-        grep -q libx264 "$bundle/encoders.txt"
-        grep -q libopus "$bundle/encoders.txt"
-        docker run --rm --pull never --platform "$platform" --network none --entrypoint /bin/busybox \
-            "$image" sha256sum /opt/ring-mqtt-dev/ringstream/ringstream > "$bundle/ringstream.sha256"
-    fi
-    bash tests/image-smoke.sh "$app" "$platform" "$image"
+    docker run --rm --pull never --platform "$platform" --network none --entrypoint /usr/local/bin/node \
+        "$image" --version | grep -Fx v22.23.5
+    docker run --rm --pull never --platform "$platform" --network none --entrypoint /usr/bin/ffmpeg \
+        "$image" -hide_banner -encoders > "$bundle/encoders.txt"
+    grep -q libx264 "$bundle/encoders.txt"
+    grep -q libopus "$bundle/encoders.txt"
+    docker run --rm --pull never --platform "$platform" --network none --entrypoint /bin/busybox \
+        "$image" sha256sum /opt/ring-mqtt-dev/ringstream/ringstream > "$bundle/ringstream.sha256"
+    bash tests/image-smoke.sh "$platform" "$image"
 }
 
 for entry in \
-    'ring-mqtt amd64 linux/amd64' 'ring-mqtt aarch64 linux/arm64' \
-    'ring-mqtt armhf linux/arm/v6' 'ring-mqtt armv7 linux/arm/v7' \
-    'go2rtc-hevc-fix amd64 linux/amd64' 'go2rtc-hevc-fix aarch64 linux/arm64' \
-    'go2rtc-hevc-fix armv7 linux/arm/v7'; do
-    read -r app arch platform <<< "$entry"
+    'amd64 linux/amd64' 'aarch64 linux/arm64' \
+    'armhf linux/arm/v6' 'armv7 linux/arm/v7'; do
+    read -r arch platform <<< "$entry"
     if [[ $full != true && $arch != amd64 ]]; then continue; fi
-    bundle="$out/$app-$arch"
+    bundle="$out/ring-mqtt-$arch"
     mkdir "$bundle"
-    printf 'Checking %s on %s\n' "$app" "$platform"
-    build_and_test "$app" "$arch" "$platform" "$bundle" > "$bundle/run.log" 2>&1
+    printf 'Checking Ring-MQTT on %s\n' "$platform"
+    build_and_test "$arch" "$platform" "$bundle" > "$bundle/run.log" 2>&1
     (
         cd "$bundle"
         shopt -s nullglob
         sha256sum -- ./*.json ./*.txt ./*.tar ./*.log ./*.sha256 > SHA256SUMS
         sha256sum -c SHA256SUMS
     )
-    printf '%s %s OK\n' "$app" "$platform" | tee -a "$out/results.txt"
+    printf 'ring-mqtt %s OK\n' "$platform" | tee -a "$out/results.txt"
 done
 if [[ $full == true ]]; then
-    printf 'Seven platform builds, OCI checks and smokes passed: %s\n' "$out"
+    printf 'Four platform builds, OCI checks and smokes passed: %s\n' "$out"
 else
-    printf 'Both AMD64 builds and smokes passed: %s\n' "$out"
+    printf 'AMD64 build and smoke passed: %s\n' "$out"
 fi
