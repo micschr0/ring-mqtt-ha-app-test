@@ -61,7 +61,7 @@ if ! supervisor_info | grep -q '"supervisor":"2026.12.0"'; then
     exit 1
 fi
 
-common=(--cidfile "$work/candidate.cid" --platform "$platform" --add-host supervisor:172.30.32.2
+common=(--pull never --cidfile "$work/candidate.cid" --platform "$platform" --add-host supervisor:172.30.32.2
     --add-host hassio:172.30.32.2 -e "SUPERVISOR_TOKEN=$token" -e "HASSIO_TOKEN=$token"
     --mount "type=bind,src=$work/data,dst=/data")
 if [[ "$app" == ring-mqtt ]]; then
@@ -104,7 +104,7 @@ if [[ "$app" == ring-mqtt ]]; then
     mkdir "$work/bad-mqtt"
     printf '{"mqtt_url":"mqtt://synthetic.invalid","allow_insecure_mqtt":false}\n' > "$work/bad-mqtt/options.json"
     status=0
-    timeout 60s docker run --cidfile "$work/bad-mqtt.cid" --platform "$platform" --network "$network" \
+    timeout 60s docker run --pull never --cidfile "$work/bad-mqtt.cid" --platform "$platform" --network "$network" \
         --add-host supervisor:172.30.32.2 -e "SUPERVISOR_TOKEN=$token" \
         --mount "type=bind,src=$work/bad-mqtt,dst=/data" "$image" > "$work/bad-mqtt.log" 2>&1 || status=$?
     if [[ "$status" != 1 ]]; then
@@ -114,7 +114,7 @@ if [[ "$app" == ring-mqtt ]]; then
     grep -F 'Invalid app options or private state.' "$work/bad-mqtt.log"
     mkdir "$work/dev"
     printf '{"branch":"dev","mqtt_url":"mqtt://core-mosquitto"}\n' > "$work/dev/options.json"
-    docker run -d --cidfile "$work/dev.cid" --platform "$platform" --network "$network" --ip 172.30.32.4 \
+    docker run -d --pull never --cidfile "$work/dev.cid" --platform "$platform" --network "$network" --ip 172.30.32.4 \
         --add-host supervisor:172.30.32.2 -e "SUPERVISOR_TOKEN=$token" \
         --mount "type=bind,src=$work/dev,dst=/data" "$image"
     dev=$(resource_id dev)
@@ -138,7 +138,7 @@ else
 fi
 
 status=0
-timeout 25s docker run --cidfile "$work/no-token.cid" --platform "$platform" --network none \
+timeout 25s docker run --pull never --cidfile "$work/no-token.cid" --platform "$platform" --network none \
     --mount "type=bind,src=$work/data,dst=/data,readonly" "$image" > "$work/no-token.log" 2>&1 || status=$?
 if [[ "$status" != 1 ]]; then
     echo "Expected exit 1 without a Supervisor token; got $status" >&2

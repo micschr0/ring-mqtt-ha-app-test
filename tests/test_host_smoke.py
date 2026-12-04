@@ -1,5 +1,6 @@
 """Exercise the shell runners against a fake Docker CLI and real Git archives."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ DEV = "d" * 64
 BAD_MQTT = "e" * 64
 NO_TOKEN = "f" * 64
 PROBE = "1" * 64
+IMAGE = "sha256:" + "2" * 64
+LOADED_IMAGE = "sha256:" + "3" * 64
+LAYER = "sha256:" + "4" * 64
 
 DOCKER = """
 import json, os, signal, sys
@@ -25,6 +29,9 @@ from pathlib import Path
 
 args = sys.argv[1:]
 scenario = os.environ["SCENARIO"]
+image = "sha256:" + "2" * 64
+loaded_image = "sha256:" + "3" * 64
+layer = "sha256:" + "4" * 64
 with Path(os.environ["CALLS"]).open("a") as log:
     print(json.dumps(args), file=log)
 if args[:2] == ["network", "create"]:
@@ -36,9 +43,73 @@ elif args[:2] == ["context", "inspect"]:
     print("unix:///var/run/docker.sock")
 elif args[0] == "info":
     print(os.environ["TMPDIR"] if "DockerRootDir" in args[2] else "fixture daemon 6.8 linux/x86_64")
+elif args[:2] == ["buildx", "build"]:
+    if scenario == "image-build-error":
+        sys.exit(22)
+    if "--metadata-file" in args:
+        Path(args[args.index("--metadata-file") + 1]).write_text(json.dumps({"containerimage.digest": image}))
+    else:
+        options = dict(field.split("=", 1) for field in args[args.index("--output") + 1].split(","))
+        assert options["type"] == "oci" and options["name"].startswith("ring-host/")
+        Path(options["dest"]).touch()
+    arch = args[args.index("--label") + 1].split("=")[1]
+    Path("image-arch").write_text(arch)
+elif args[:2] == ["buildx", "create"]:
+    driver = args[args.index("--driver-opt") + 1]
+    Path("builder-owner").write_text(driver.partition("env.RING_HOST_RUN=")[2])
+elif args[:2] == ["container", "ls"]:
+    if scenario == "image-builder-list-error":
+        sys.exit(21)
+    if scenario == "image-builder-existing":
+        print("buildx_buildkit_" + str(Path.cwd().parent.name).replace("ring-host.", "ring-host-").lower() + "0")
+elif args[:2] == ["volume", "ls"]:
+    pass
 elif args[:2] == ["container", "inspect"]:
-    sys.exit(1)
+    owner = Path("builder-owner")
+    if not owner.exists():
+        sys.exit(1)
+    print("5" * 64)
+    print("RING_HOST_RUN=" + ("foreign" if scenario == "image-builder-race" else owner.read_text()))
+elif args[:2] == ["image", "inspect"]:
+    ref = args[-1]
+    if scenario == "image-inspect-error":
+        print("daemon connection lost", file=sys.stderr)
+        sys.exit(23)
+    if ref not in (image, loaded_image):
+        sys.exit(0 if scenario == "image-existing-tag" else 1)
+    print(json.dumps([{
+        "Id": loaded_image if scenario == "image-id-mismatch" else ref,
+        "RepoTags": ["existing/image:retagged"] if scenario == "image-tag-race" else None,
+        "Config": {"Labels": {
+            "io.hass.arch": Path("image-arch").read_text(),
+            "org.opencontainers.image.revision": Path("../revision").read_text().strip(),
+        }},
+        "RootFS": {"Layers": [layer]},
+    }]))
+elif args[0] == "load":
+    if scenario == "image-import-error":
+        print("daemon failed during import", file=sys.stderr)
+        sys.exit(24)
+    print("Loaded image ID: " + loaded_image)
+    if scenario == "image-ambiguous-import":
+        print("Loaded image ID: " + image)
 elif args[0] == "run":
+    if scenario.startswith("image-"):
+        if "--cidfile" in args:
+            Path(args[args.index("--cidfile") + 1]).write_text("1" * 64)
+            print(Path("../revision").read_text(), end="")
+        elif "/lib/apk/db/installed" in args:
+            if scenario == "image-tag-race":
+                print("the verified image disappeared", file=sys.stderr)
+                sys.exit(125)
+            print("P:fixture")
+        elif "--version" in args:
+            print("v22.23.5")
+        elif "-encoders" in args:
+            print("libopus libx264")
+        else:
+            print("fixture hash")
+        sys.exit(0)
     if scenario in ("host", "host-created"):
         if scenario == "host-created":
             Path(args[args.index("--cidfile") + 1]).write_text("1" * 64)
@@ -112,17 +183,19 @@ class HostSmoke(unittest.TestCase):
 
     def run_script(self, script, scenario, *args):
         return subprocess.run(
-            ["bash", ROOT / "tests" / script, *args], cwd=ROOT, timeout=15,
+            ["bash", ROOT / "tests" / script, *args], cwd=ROOT, timeout=60,
             env={**self.env, "SCENARIO": scenario}, capture_output=True, text=True,
         )
 
     def smoke(self, scenario):
         return self.run_script("image-smoke.sh", scenario, "ring-mqtt", "linux/amd64", "fixture")
 
+    def docker_calls(self):
+        return list(map(json.loads, self.calls.read_text().splitlines()))
+
     def cleanup_commands(self):
-        calls = map(json.loads, self.calls.read_text().splitlines())
         return [
-            args for args in calls if args[0] in ("logs", "rm")
+            args for args in self.docker_calls() if args[0] in ("logs", "rm")
             or args[:2] in (["network", "rm"], ["container", "rm"])
         ]
 
@@ -150,6 +223,10 @@ class HostSmoke(unittest.TestCase):
     def test_success_and_timeout_own_the_attached_containers_by_id(self):
         result = self.smoke("success")
         self.assertEqual(result.returncode, 0, result.stderr)
+        candidate_runs = [args for args in self.docker_calls() if args[0] == "run" and args[-1] == "fixture"]
+        self.assertEqual(len(candidate_runs), 4)
+        for args in candidate_runs:
+            self.assertEqual(args[args.index("--pull") + 1], "never")
         self.assertEqual(self.cleanup_commands(), [
             ["logs", DEV], ["rm", "-f", SUPERVISOR], ["rm", "-f", CANDIDATE],
             ["rm", "-f", DEV], ["rm", "-f", BAD_MQTT], ["rm", "-f", NO_TOKEN],
@@ -164,9 +241,9 @@ class HostSmoke(unittest.TestCase):
             ["logs", BAD_MQTT], ["rm", "-f", BAD_MQTT], ["network", "rm", NETWORK],
         ])
 
-    def source_archive(self):
-        source = self.work / "repo"
-        source.mkdir()
+    def source_archive(self, source=None):
+        source = source or self.work / "repo"
+        source.mkdir(exist_ok=True)
         subprocess.run(["git", "init", "-q", source], check=True)
         (source / "source.js").write_text("fixture\n")
         executable = source / "entrypoint.sh"
@@ -200,3 +277,114 @@ class HostSmoke(unittest.TestCase):
         result = self.run_script("host-images.sh", "host-created", "--isolated-host", archive, self.work)
         self.assertEqual(result.returncode, 125, result.stderr)
         self.assertEqual(self.cleanup_commands(), [["container", "rm", "-f", PROBE]])
+
+    def run_image_host(self, scenario, full=False):
+        source = self.work / "repo"
+        for app in ("ring-mqtt", "go2rtc-hevc-fix"):
+            (source / app).mkdir(parents=True, exist_ok=True)
+            (source / app / "config.yaml").write_text('version: "2026.12.1"\n')
+        (source / "tests").mkdir()
+        (source / "tests/image-smoke.sh").write_text(
+            '[[ $3 =~ ^sha256:[0-9a-f]{64}$ ]]\nprintf "%s\\n" "$3" >> "$CALLS.smoke"\n'
+        )
+        if full:
+            config = b"{}"
+            summary = {"config": "sha256:" + hashlib.sha256(config).hexdigest(), "diff_ids": [LAYER]}
+            (source / "tests/verify-oci.py").write_text(f"print({json.dumps(summary)!r})\n")
+            self.stub("skopeo", "#!/usr/bin/env python3\n" + textwrap.dedent(f"""
+                import io, json, os, sys, tarfile
+                if sys.argv[1] == "--version":
+                    sys.exit(0)
+                path = sys.argv[-1].removeprefix("docker-archive:")
+                tags = ["existing/image:latest"] if os.environ["SCENARIO"] == "image-tagged-import" else []
+                with tarfile.open(path, "w") as archive:
+                    for name, data in {{"config.json": {config!r},
+                                        "manifest.json": json.dumps([{{"Config": "config.json",
+                                                                      "RepoTags": tags}}]).encode()}}.items():
+                        member = tarfile.TarInfo(name)
+                        member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+            """))
+        archive = self.source_archive(source)
+        mode = ["--full-matrix"] if full else []
+        result = self.run_script("host-images.sh", scenario, "--isolated-host", archive, self.work, *mode)
+        calls = self.docker_calls()
+        for args in calls:
+            self.assertNotIn(args[:2], (
+                ["image", "rm"], ["image", "tag"], ["buildx", "rm"], ["volume", "rm"],
+            ))
+            if args[:2] == ["buildx", "build"]:
+                self.assertNotIn("--tag", args)
+            if args[:2] == ["image", "inspect"]:
+                self.assertIn(args[-1], (IMAGE, LOADED_IMAGE))
+        return result, calls
+
+    def test_existing_tag_does_not_affect_amd64_smoke(self):
+        result, calls = self.run_image_host("image-existing-tag")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.with_suffix(".jsonl.smoke").read_text().splitlines(), [IMAGE, IMAGE])
+        self.assertEqual(sum(args[:2] == ["buildx", "build"] for args in calls), 2)
+
+    def test_daemon_error_during_image_inspect_aborts(self):
+        result, calls = self.run_image_host("image-inspect-error")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(["image", "inspect", IMAGE], calls)
+        self.assertFalse(any(IMAGE in args for args in calls if args[0] == "run"))
+
+    def test_amd64_build_error_does_not_inspect_or_remove_any_image(self):
+        result, calls = self.run_image_host("image-build-error")
+        self.assertEqual(result.returncode, 22)
+        self.assertFalse(any(args[:2] == ["image", "inspect"] for args in calls))
+
+    def test_wrong_image_identity_aborts(self):
+        result, calls = self.run_image_host("image-id-mismatch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(IMAGE in args for args in calls if args[0] == "run"))
+
+    def test_concurrent_retag_and_image_loss_never_fall_back_to_a_tag(self):
+        result, calls = self.run_image_host("image-tag-race")
+        self.assertEqual(result.returncode, 125)
+        runtime = [args for args in calls if "/lib/apk/db/installed" in args]
+        self.assertEqual(len(runtime), 1)
+        self.assertIn(IMAGE, runtime[0])
+        self.assertEqual(runtime[0][runtime[0].index("--pull") + 1], "never")
+
+    def test_load_error_cleans_only_the_owned_builder_and_probes(self):
+        result, calls = self.run_image_host("image-import-error", full=True)
+        self.assertEqual(result.returncode, 24)
+        self.assertTrue(any(args[0] == "load" for args in calls))
+        self.assertFalse(any(args[:2] == ["image", "inspect"] for args in calls))
+        self.assertIn(["container", "rm", "-f", "5" * 64], calls)
+
+    def test_import_rejects_archive_with_existing_tag_before_load(self):
+        result, calls = self.run_image_host("image-tagged-import", full=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(args[0] == "load" for args in calls))
+
+    def test_import_rejects_ambiguous_image_ids_before_inspection(self):
+        result, calls = self.run_image_host("image-ambiguous-import", full=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(any(args[0] == "load" for args in calls))
+        self.assertFalse(any(args[:2] == ["image", "inspect"] for args in calls))
+
+    def test_full_matrix_uses_only_the_reported_untagged_image_id(self):
+        result, calls = self.run_image_host("image-full-success", full=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.with_suffix(".jsonl.smoke").read_text().splitlines(), [LOADED_IMAGE] * 7)
+        self.assertEqual(sum(args[0] == "load" for args in calls), 7)
+
+    def test_builder_name_collision_fails_without_use_or_removal(self):
+        result, calls = self.run_image_host("image-builder-existing", full=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(args[:2] in (["buildx", "create"], ["container", "rm"]) for args in calls))
+
+    def test_builder_inventory_error_fails_without_use_or_removal(self):
+        result, calls = self.run_image_host("image-builder-list-error", full=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(args[:2] in (["buildx", "create"], ["container", "rm"]) for args in calls))
+
+    def test_builder_replacement_before_verification_is_never_used_or_removed(self):
+        result, calls = self.run_image_host("image-builder-race", full=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(args[:2] == ["buildx", "build"] for args in calls))
+        self.assertNotIn(["container", "rm", "-f", "5" * 64], calls)

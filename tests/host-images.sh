@@ -30,12 +30,6 @@ printf 'Docker daemon: %s\n' "$daemon"
 docker network inspect bridge >/dev/null
 platforms=(linux/amd64)
 if [[ $full == true ]]; then
-    for arch in arm aarch64; do
-        entry=/proc/sys/fs/binfmt_misc/qemu-$arch
-        if ! { [[ -r $entry ]] && grep -qx enabled "$entry" && grep -Eq '^flags: .*F' "$entry"; }; then
-            fail "Full matrix needs preconfigured QEMU $arch with the F flag"
-        fi
-    done
     platforms+=(linux/arm64 linux/arm/v6 linux/arm/v7)
 fi
 listeners=$(ss -H -lntu '( sport = :1984 or sport = :1985 or sport = :8443 or sport = :8554 or sport = :8555 )')
@@ -78,9 +72,20 @@ scanner=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c
 node=docker.io/library/node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
 id=${out##*.}
 builder=ring-host-${id,,}
-builder_created=false
-image=
+builder_container="buildx_buildkit_${builder}0"
+builder_owner=
+builder_id=
 local_archive="$out/.smoke-image.tar"
+
+owned_builder_id() {
+    local details id
+    details=$(docker container inspect --format '{{.Id}}{{range .Config.Env}}{{printf "\n%s" .}}{{end}}' "$builder_container") ||
+        return 1
+    id=${details%%$'\n'*}
+    [[ $id =~ ^[0-9a-f]{64}$ ]] && grep -Fxq -- "RING_HOST_RUN=$builder_owner" <<< "$details" || return 1
+    printf '%s\n' "$id"
+}
+
 cleanup() {
     local status=$? file id
     for file in "$out"/probe-*.cid; do
@@ -88,8 +93,11 @@ cleanup() {
         id=$(<"$file")
         if [[ $id =~ ^[0-9a-f]{64}$ ]]; then docker container rm -f "$id" >/dev/null 2>&1 || true; fi
     done
-    if [[ -n $image ]]; then docker image rm "$image" >/dev/null || true; fi
-    if [[ $builder_created == true ]]; then docker buildx rm "$builder" || true; fi
+    if [[ -n $builder_owner && -z $builder_id ]]; then
+        builder_id=$(owned_builder_id 2>/dev/null) || builder_id=
+    fi
+    # Buildx removes by name; remove only the verified container ID and keep its state volume.
+    if [[ -n $builder_id ]]; then docker container rm -f "$builder_id" >/dev/null || true; fi
     rm -f -- "$local_archive"
     if (( status != 0 )); then echo "Incomplete run; see $out" >&2; fi
 }
@@ -97,8 +105,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [[ $full == true ]] && docker container inspect "buildx_buildkit_${builder}0" >/dev/null 2>&1; then
-    fail "Generated builder name already exists"
+if [[ $full == true ]]; then
+    names=$(docker container ls --all --format '{{.Names}}') || fail "Could not check builder container names"
+    volumes=$(docker volume ls --quiet) || fail "Could not check builder state volume names"
+    if grep -Fxq -- "$builder_container" <<< "$names" || grep -Fxq -- "${builder_container}_state" <<< "$volumes"; then
+        fail "Generated builder container or state volume already exists"
+    fi
 fi
 for platform in "${platforms[@]}"; do
     # A real bind mount proves the daemon sees the same directory as the shell.
@@ -109,10 +121,11 @@ for platform in "${platforms[@]}"; do
     printf '%s OK\n' "$platform" | tee -a "$out/platform-probes.txt"
 done
 if [[ $full == true ]]; then
+    builder_owner=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
     docker buildx create --name "$builder" --driver docker-container \
-        --driver-opt "image=$buildkit,restart-policy=no" >/dev/null
-    builder_created=true
+        --driver-opt "image=$buildkit,restart-policy=no,env.RING_HOST_RUN=$builder_owner" >/dev/null
     timeout 180s docker buildx inspect "$builder" --bootstrap >> "$out/tools.txt"
+    builder_id=$(owned_builder_id) || fail "Could not verify ownership of the BuildKit container"
 fi
 
 import_oci() {
@@ -121,39 +134,60 @@ import_oci() {
     IFS=/ read -r os cpu variant <<< "$platform"
     local selectors=(--override-os "$os" --override-arch "$cpu")
     if [[ -n $variant ]]; then selectors+=(--override-variant "$variant"); fi
-    skopeo "${selectors[@]}" copy "oci-archive:$bundle/image.oci.tar" "docker-archive:$local_archive:$image"
-    config_path=$(tar -xOf "$local_archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("Expected one image") end')
+    skopeo "${selectors[@]}" copy "oci-archive:$bundle/image.oci.tar" "docker-archive:$local_archive"
+    config_path=$(tar -xOf "$local_archive" manifest.json | jq -er '
+        if length == 1 and (.[0].RepoTags == [] or .[0].RepoTags == null)
+        then .[0].Config else error("Expected one untagged image") end')
     config_sha=$(tar -xOf "$local_archive" "$config_path" | sha256sum | cut -d' ' -f1)
     jq -e --arg digest "sha256:$config_sha" '.config == $digest' "$bundle/manifest.json"
-    docker load --input "$local_archive"
+    docker load --input "$local_archive" | tee "$bundle/docker-load.log"
     rm -- "$local_archive"
-    jq -e --argjson layers "$(docker image inspect --format '{{json .RootFS.Layers}}' "$image")" \
-        '.diff_ids == $layers' "$bundle/manifest.json"
 }
 
 build_and_test() {
     local app=$1 arch=$2 platform=$3 bundle=$4
-    local version tag
+    local version image
     version=$(sed -n 's/^version: "\([^"]*\)"$/\1/p' "$app/config.yaml")
     [[ $version =~ ^[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*$ ]]
-    tag="$builder/$app:$version-$arch"
-    if docker image inspect "$tag" >/dev/null 2>&1; then fail "Image tag already exists: $tag"; fi
-    image=$tag
     local build_args=(--progress plain --platform "$platform"
-        --build-arg "BUILD_VERSION=$version" --build-arg "BUILD_REVISION=$revision" \
-        --label "io.hass.arch=$arch" --tag "$image")
+        --build-arg "BUILD_VERSION=$version" --build-arg "BUILD_REVISION=$revision"
+        --label "io.hass.arch=$arch")
     if [[ $full == true ]]; then
+        # The OCI name is archive metadata for attestation subjects; it is never imported as a tag.
         timeout 60m docker buildx build --builder "$builder" "${build_args[@]}" \
             --provenance=mode=min --sbom="generator=$scanner" \
-            --output "type=oci,dest=$bundle/image.oci.tar,compression=gzip,force-compression=true" "$app"
+            --output "type=oci,dest=$bundle/image.oci.tar,name=ring-host/$app:$version-$arch,compression=gzip,force-compression=true" \
+            "$app"
         import_oci "$platform" "$bundle"
+        image=$(sed -n 's/^Loaded image ID: //p' "$bundle/docker-load.log")
     else
+        # The Docker driver's exporter reports the local store's ID (config or manifest digest).
         timeout 60m docker buildx build --builder default "${build_args[@]}" \
-            --load --provenance=false "$app"
+            --output type=image --provenance=false --metadata-file "$bundle/build.json" "$app"
+        image=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$bundle/build.json")
     fi
-    docker image inspect --format '{{index .Config.Labels "io.hass.arch"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
-        "$image" | grep -Fx "$arch $revision"
-    docker image inspect "$image" > "$bundle/image-inspect.json"
+    [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Build or import did not report one full image ID"
+    docker image inspect "$image" > "$bundle/image-inspect.json" || fail "Could not inspect image ID $image"
+    python3 - "$bundle" "$image" "$arch" "$revision" "$full" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+bundle, image_id, arch, revision, full = sys.argv[1:]
+bundle = Path(bundle)
+[image] = json.loads((bundle / "image-inspect.json").read_text())
+labels = image["Config"]["Labels"]
+if (
+    image["Id"] != image_id
+    or labels.get("io.hass.arch") != arch
+    or labels.get("org.opencontainers.image.revision") != revision
+):
+    sys.exit("Unexpected image ID, architecture or revision")
+if full == "true":
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    if image["RootFS"]["Layers"] != manifest["diff_ids"]:
+        sys.exit("Loaded image layer DiffIDs do not match the verified OCI archive")
+PY
     docker run --rm --pull never --platform "$platform" --network none --entrypoint /bin/cat \
         "$image" /lib/apk/db/installed > "$bundle/apk-installed.txt"
     [[ -s $bundle/apk-installed.txt ]]
@@ -168,8 +202,6 @@ build_and_test() {
             "$image" sha256sum /opt/ring-mqtt-dev/ringstream/ringstream > "$bundle/ringstream.sha256"
     fi
     bash tests/image-smoke.sh "$app" "$platform" "$image"
-    docker image rm "$image"
-    image=
 }
 
 for entry in \
@@ -182,7 +214,6 @@ for entry in \
     bundle="$out/$app-$arch"
     mkdir "$bundle"
     printf 'Checking %s on %s\n' "$app" "$platform"
-    # Keep this in the foreground: the EXIT trap owns the loaded tag and builder.
     build_and_test "$app" "$arch" "$platform" "$bundle" > "$bundle/run.log" 2>&1
     (
         cd "$bundle"
