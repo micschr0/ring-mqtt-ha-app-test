@@ -5,24 +5,30 @@ app=$1
 platform=$2
 image=$3
 work=$(mktemp -d)
-network="ring-smoke-$$"
-supervisor="ring-supervisor-$$"
-candidate="ring-candidate-$$"
-no_token="ring-no-token-$$"
-bad_mqtt="ring-bad-mqtt-$$"
-dev="ring-dev-smoke-$$"
 token=synthetic-supervisor-token
 supervisor_image=docker.io/library/node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
 
+resource_id() {
+    local id
+    [[ -s "$work/$1.cid" ]] || return 1
+    id=$(<"$work/$1.cid")
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$id"
+}
+
 cleanup() {
-    local result=$?
-    if (( result != 0 )); then
-        docker logs "$supervisor" >&2 || true
-        docker logs "$candidate" >&2 || true
+    local result=$? role id
+    for role in supervisor candidate dev bad-mqtt no-token; do
+        if id=$(resource_id "$role"); then
+            if (( result != 0 )); then docker logs "$id" >&2 || true; fi
+            docker rm -f "$id" >/dev/null 2>&1 || true
+        fi
+    done
+    if id=$(resource_id network); then
+        docker network rm "$id" >/dev/null 2>&1 || true
     fi
-    docker rm -f "$candidate" "$supervisor" "$no_token" "$bad_mqtt" "$dev" >/dev/null 2>&1 || true
-    docker network rm "$network" >/dev/null 2>&1 || true
-    rm -r -- "$work"
+    rm -r -- "$work" || true
+    return "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -37,10 +43,14 @@ supervisor_info() {
 }
 
 mkdir -p "$work/data" "$work/config"
-docker network create --internal --subnet 172.30.32.0/23 --gateway 172.30.32.1 "$network"
-docker run -d --name "$supervisor" --network "$network" --ip 172.30.32.2 \
+docker network create --internal --subnet 172.30.32.0/23 --gateway 172.30.32.1 "ring-smoke-${work##*/}" \
+    > "$work/network.cid"
+network=$(resource_id network)
+# The CLI records the created ID before starting the process, including if start fails.
+docker run -d --cidfile "$work/supervisor.cid" --network "$network" --ip 172.30.32.2 \
     --mount "type=bind,src=$PWD/tests/supervisor-smoke.mjs,dst=/supervisor-smoke.mjs,readonly" \
     --entrypoint /usr/local/bin/node "$supervisor_image" /supervisor-smoke.mjs
+supervisor=$(resource_id supervisor)
 for ((attempt=0; attempt<10; attempt++)); do
     if supervisor_info | grep -q '"supervisor":"2026.12.0"'; then break; fi
     if [[ "$(docker inspect --format '{{.State.Running}}' "$supervisor")" != true ]]; then break; fi
@@ -51,7 +61,7 @@ if ! supervisor_info | grep -q '"supervisor":"2026.12.0"'; then
     exit 1
 fi
 
-common=(--name "$candidate" --platform "$platform" --add-host supervisor:172.30.32.2
+common=(--cidfile "$work/candidate.cid" --platform "$platform" --add-host supervisor:172.30.32.2
     --add-host hassio:172.30.32.2 -e "SUPERVISOR_TOKEN=$token" -e "HASSIO_TOKEN=$token"
     --mount "type=bind,src=$work/data,dst=/data")
 if [[ "$app" == ring-mqtt ]]; then
@@ -70,6 +80,7 @@ else
     base=http://172.30.32.1:1985
     path=/api
 fi
+candidate=$(resource_id candidate)
 
 for ((attempt=0; attempt<45; attempt++)); do
     if request "$base/healthz"; then break; fi
@@ -93,7 +104,7 @@ if [[ "$app" == ring-mqtt ]]; then
     mkdir "$work/bad-mqtt"
     printf '{"mqtt_url":"mqtt://synthetic.invalid","allow_insecure_mqtt":false}\n' > "$work/bad-mqtt/options.json"
     status=0
-    timeout 60s docker run --rm --name "$bad_mqtt" --platform "$platform" --network "$network" \
+    timeout 60s docker run --cidfile "$work/bad-mqtt.cid" --platform "$platform" --network "$network" \
         --add-host supervisor:172.30.32.2 -e "SUPERVISOR_TOKEN=$token" \
         --mount "type=bind,src=$work/bad-mqtt,dst=/data" "$image" > "$work/bad-mqtt.log" 2>&1 || status=$?
     if [[ "$status" != 1 ]]; then
@@ -103,15 +114,13 @@ if [[ "$app" == ring-mqtt ]]; then
     grep -F 'Invalid app options or private state.' "$work/bad-mqtt.log"
     mkdir "$work/dev"
     printf '{"branch":"dev","mqtt_url":"mqtt://core-mosquitto"}\n' > "$work/dev/options.json"
-    docker run -d --name "$dev" --platform "$platform" --network "$network" --ip 172.30.32.4 \
+    docker run -d --cidfile "$work/dev.cid" --platform "$platform" --network "$network" --ip 172.30.32.4 \
         --add-host supervisor:172.30.32.2 -e "SUPERVISOR_TOKEN=$token" \
         --mount "type=bind,src=$work/dev,dst=/data" "$image"
+    dev=$(resource_id dev)
     for ((attempt=0; attempt<45; attempt++)); do
         if request http://172.30.32.4:55123/healthz; then break; fi
-        if [[ "$(docker inspect --format '{{.State.Running}}' "$dev")" != true ]]; then
-            docker logs "$dev" >&2
-            exit 1
-        fi
+        if [[ "$(docker inspect --format '{{.State.Running}}' "$dev")" != true ]]; then exit 1; fi
         sleep 2
     done
     request "${admin[@]}" http://172.30.32.4:55123/get-state | grep -F '"connected":false'
@@ -129,7 +138,7 @@ else
 fi
 
 status=0
-timeout 25s docker run --rm --name "$no_token" --platform "$platform" --network none \
+timeout 25s docker run --cidfile "$work/no-token.cid" --platform "$platform" --network none \
     --mount "type=bind,src=$work/data,dst=/data,readonly" "$image" > "$work/no-token.log" 2>&1 || status=$?
 if [[ "$status" != 1 ]]; then
     echo "Expected exit 1 without a Supervisor token; got $status" >&2

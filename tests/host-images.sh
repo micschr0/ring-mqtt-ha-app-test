@@ -68,7 +68,7 @@ tar -tf "$archive" > "$out/source-files.txt"
 excluded='(^|/)(AGENTS\.md|\.agent-work|\.git|node_modules)(/|$)'
 if grep -E "$excluded" "$out/source-files.txt"; then fail "Unexpected files in source archive"; fi
 mkdir "$out/source"
-tar -xf "$archive" -C "$out/source"
+tar --same-permissions -xf "$archive" -C "$out/source"
 cd "$out/source"
 export BUILDX_CONFIG="$out/buildx"
 export TMPDIR="$out"
@@ -79,12 +79,15 @@ node=docker.io/library/node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160
 id=${out##*.}
 builder=ring-host-${id,,}
 builder_created=false
-probe="$builder-probe"
 image=
 local_archive="$out/.smoke-image.tar"
 cleanup() {
-    local status=$?
-    docker container rm -f "$probe" >/dev/null 2>&1 || true
+    local status=$? file id
+    for file in "$out"/probe-*.cid; do
+        [[ -s $file ]] || continue
+        id=$(<"$file")
+        if [[ $id =~ ^[0-9a-f]{64}$ ]]; then docker container rm -f "$id" >/dev/null 2>&1 || true; fi
+    done
     if [[ -n $image ]]; then docker image rm "$image" >/dev/null || true; fi
     if [[ $builder_created == true ]]; then docker buildx rm "$builder" || true; fi
     rm -f -- "$local_archive"
@@ -94,14 +97,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if docker container inspect "$probe" >/dev/null 2>&1 ||
-    docker container inspect "buildx_buildkit_${builder}0" >/dev/null 2>&1; then
-    trap - EXIT
-    fail "Generated Docker names already exist"
+if [[ $full == true ]] && docker container inspect "buildx_buildkit_${builder}0" >/dev/null 2>&1; then
+    fail "Generated builder name already exists"
 fi
 for platform in "${platforms[@]}"; do
     # A real bind mount proves the daemon sees the same directory as the shell.
-    actual=$(timeout 180s docker run --rm --name "$probe" --platform "$platform" --network none \
+    actual=$(timeout 180s docker run --cidfile "$out/probe-${platform//\//-}.cid" --platform "$platform" --network none \
         --mount "type=bind,src=$out/revision,dst=/revision,readonly" \
         --entrypoint /bin/busybox "$node" cat /revision)
     [[ $actual == "$revision" ]] || fail "Runtime or bind mount failed for $platform"

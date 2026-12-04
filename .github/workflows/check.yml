@@ -22,8 +22,8 @@ jobs:
           package-manager-cache: false
       - name: Ring-MQTT policy tests
         run: node --test tests/app-security.test.mjs
-      - name: OCI attestation regression tests
-        run: python3 -m unittest discover -s tests -p test_verify_oci.py
+      - name: OCI and host smoke regression tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Audit the installed runtime dependency graph
         working-directory: ring-mqtt/overlay
         run: |
