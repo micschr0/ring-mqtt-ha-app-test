@@ -1,9 +1,107 @@
 """Verify one platform's OCI export before running or retaining it in CI."""
 
+from datetime import datetime
 import hashlib
 import json
+import re
 import sys
 import tarfile
+
+
+SPDX = "https://spdx.dev/Document"
+SLSA_02 = "https://slsa.dev/provenance/v0.2"
+SLSA_1 = "https://slsa.dev/provenance/v1"
+
+
+def has_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def is_timestamp(value):
+    if not isinstance(value, str) or "T" not in value:
+        return False
+    try:
+        return datetime.fromisoformat(value).utcoffset() is not None
+    except ValueError:
+        return False
+
+
+def verify_spdx(predicate):
+    if (
+        predicate.get("SPDXID") != "SPDXRef-DOCUMENT"
+        or predicate.get("spdxVersion") not in ("SPDX-2.2", "SPDX-2.3")
+        or predicate.get("dataLicense") != "CC0-1.0"
+        or not all(has_text(predicate.get(key)) for key in ("name", "documentNamespace"))
+    ):
+        raise ValueError("Invalid SPDX document header")
+    creation = predicate.get("creationInfo")
+    creators = creation.get("creators") if isinstance(creation, dict) else None
+    if not isinstance(creators, list) or not creators or not all(map(has_text, creators)):
+        raise ValueError("Invalid SPDX creationInfo.creators")
+    if not is_timestamp(creation.get("created")):
+        raise ValueError("Invalid SPDX creationInfo.created")
+
+    for collection, fields in (
+        ("packages", ("SPDXID", "name", "downloadLocation")),
+        ("files", ("SPDXID", "fileName")),
+    ):
+        entries = predicate.get(collection, [])
+        if not isinstance(entries, list) or not all(
+            isinstance(entry, dict) and all(has_text(entry.get(field)) for field in fields)
+            for entry in entries
+        ):
+            raise ValueError(f"Invalid SPDX {collection} inventory")
+    if not (predicate.get("packages") or predicate.get("files")):
+        raise ValueError("SPDX inventory contains no packages or files")
+
+
+def verify_provenance(kind, predicate):
+    def obj(parent, field):
+        value = parent.get(field)
+        if not isinstance(value, dict):
+            raise ValueError(f"Invalid BuildKit provenance: {field} must be an object")
+        return value
+
+    if kind == SLSA_1:
+        build = obj(predicate, "buildDefinition")
+        run = obj(predicate, "runDetails")
+        build_type = "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md"
+        obj(obj(build, "externalParameters"), "request")
+        platform = obj(build, "internalParameters").get("builderPlatform")
+        materials_field = "resolvedDependencies"
+        timestamps = ("startedOn", "finishedOn")
+    else:
+        build = run = predicate
+        build_type = "https://mobyproject.org/buildkit@v1"
+        invocation = obj(predicate, "invocation")
+        obj(invocation, "parameters")
+        platform = obj(invocation, "environment").get("platform")
+        materials_field = "materials"
+        timestamps = ("buildStartedOn", "buildFinishedOn")
+
+    if build.get("buildType") != build_type or not has_text(platform):
+        raise ValueError("Invalid BuildKit provenance build type or platform")
+    # BuildKit serializes an empty builder ID when none was configured.
+    if not isinstance(obj(run, "builder").get("id"), str):
+        raise ValueError("Invalid BuildKit provenance builder ID")
+    metadata = obj(run, "metadata")
+    if not all(is_timestamp(metadata.get(field)) for field in timestamps):
+        raise ValueError("Invalid BuildKit provenance timestamps")
+
+    # Dependency-free builds omit this field; BuildKit may also omit uncaptured digests.
+    materials = build.get(materials_field, [])
+    if not isinstance(materials, list):
+        raise ValueError(f"Invalid BuildKit provenance {materials_field}")
+    for material in materials:
+        if not isinstance(material, dict) or not has_text(material.get("uri")):
+            raise ValueError("Invalid BuildKit provenance material URI")
+        if "digest" in material:
+            digests = obj(material, "digest")
+            if not digests or not all(
+                has_text(algorithm) and isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]+", value)
+                for algorithm, value in digests.items()
+            ):
+                raise ValueError("Invalid BuildKit provenance material digest")
 
 
 def verify(archive, platform):
@@ -61,10 +159,17 @@ def verify(archive, platform):
             if not any(f"sha256:{subject['digest'].get('sha256')}" == image["digest"]
                        for subject in statement["subject"]):
                 raise ValueError("OCI attestation subject does not match the platform image")
-            predicates.add(statement["predicateType"])
-    if "https://spdx.dev/Document" not in predicates or not any(
-        kind.startswith("https://slsa.dev/provenance/") for kind in predicates
-    ):
+            kind = statement["predicateType"]
+            if kind in (SPDX, SLSA_02, SLSA_1):
+                predicate = statement.get("predicate")
+                if not isinstance(predicate, dict) or not predicate:
+                    raise ValueError(f"Expected a non-empty OCI attestation predicate for {kind}")
+                if kind == SPDX:
+                    verify_spdx(predicate)
+                else:
+                    verify_provenance(kind, predicate)
+            predicates.add(kind)
+    if SPDX not in predicates or not predicates.intersection((SLSA_02, SLSA_1)):
         raise ValueError("Expected both SPDX SBOM and SLSA provenance")
 
     return {
