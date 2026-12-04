@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import runpy
 import tarfile
+import tempfile
 import unittest
 
 
@@ -125,6 +126,23 @@ class VerifyOCI(unittest.TestCase):
                 result = self.check_bundle({SPDX: spdx(), kind: predicate}, platform)
                 self.assertEqual(result["platform"], platform)
                 self.assertEqual(set(result["predicates"]), {SPDX, kind})
+
+    def test_exports_only_verified_sbom_and_provenance(self):
+        predicates = {SPDX: spdx(), SLSA_1: provenance_v1()}
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            with tarfile.open(fileobj=bundle(predicates, "linux/amd64", wrong_subject=True)) as archive:
+                with self.assertRaisesRegex(ValueError, "subject does not match"):
+                    verify(archive, "linux/amd64", output)
+            self.assertEqual(list(output.iterdir()), [])
+            with tarfile.open(fileobj=bundle(predicates, "linux/amd64")) as archive:
+                result = verify(archive, "linux/amd64", output)
+            [sbom] = output.glob("*.sbom.spdx.json")
+            [provenance] = output.glob("*.provenance.intoto.json")
+            self.assertEqual(json.loads(sbom.read_text()), predicates[SPDX])
+            statement = json.loads(provenance.read_text())
+            self.assertEqual(statement["predicate"], predicates[SLSA_1])
+            self.assertEqual(statement["subject"][0]["digest"], {"sha256": result["platform_manifest"][7:]})
 
     def test_accepts_file_inventory_and_no_resolved_dependencies(self):
         document = spdx()

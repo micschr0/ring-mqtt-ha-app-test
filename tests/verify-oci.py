@@ -3,6 +3,7 @@
 from datetime import datetime
 import hashlib
 import json
+from pathlib import Path
 import re
 import sys
 import tarfile
@@ -143,7 +144,7 @@ def verify_provenance(kind, predicate):
                 raise ValueError("Invalid BuildKit provenance material digest")
 
 
-def verify(archive, platform):
+def verify(archive, platform, evidence=None):
     def member(name):
         return archive.extractfile(archive.getmember(name))
 
@@ -184,6 +185,7 @@ def verify(archive, platform):
                     raise ValueError(f"Excluded path found in OCI layer: {entry.name}")
 
     predicates = set()
+    statements = {}
     for item in descriptors:
         annotations = item.get("annotations", {})
         if annotations.get("vnd.docker.reference.type") != "attestation-manifest":
@@ -207,9 +209,18 @@ def verify(archive, platform):
                     verify_spdx(predicate)
                 else:
                     verify_provenance(kind, predicate)
+                if evidence is not None:
+                    suffix = "sbom.spdx.json" if kind == SPDX else "provenance.intoto.json"
+                    digest = descriptor["digest"].removeprefix("sha256:")
+                    statements[f"{digest}.{suffix}"] = predicate if kind == SPDX else statement
             predicates.add(kind)
     if SPDX not in predicates or not predicates.intersection((SLSA_02, SLSA_1)):
         raise ValueError("Expected both SPDX SBOM and SLSA provenance")
+
+    for name, data in statements.items():
+        with (evidence / name).open("x") as exported:
+            json.dump(data, exported, indent=2)
+            exported.write("\n")
 
     return {
         "platform": platform,
@@ -222,5 +233,6 @@ def verify(archive, platform):
 
 
 if __name__ == "__main__":
+    evidence = Path(sys.argv[3]) if len(sys.argv) > 3 else None
     with tarfile.open(sys.argv[1]) as image_archive:
-        print(json.dumps(verify(image_archive, sys.argv[2]), indent=2))
+        print(json.dumps(verify(image_archive, sys.argv[2], evidence), indent=2))

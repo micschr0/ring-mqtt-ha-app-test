@@ -25,6 +25,8 @@ cleanup() {
     rm -r -- "$work"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 request() {
     docker exec "$supervisor" /bin/busybox wget -T 3 -qO- "$@"
@@ -117,8 +119,8 @@ if [[ "$app" == ring-mqtt ]]; then
     timeout 45s docker exec -i -e RUNMODE=addon "$dev" \
         node --input-type=module - /opt/ring-mqtt-dev 172.30.32.4 < tests/ringstream-smoke.mjs
 else
-    curl --silent --output /dev/null --write-out '%{http_code}\n' -m 5 http://127.0.0.1:1984/api | grep -Fx 401
-    curl --fail --silent --show-error -m 5 -u homeassistant:synthetic-core-password \
+    curl --noproxy '*' --silent --output /dev/null --write-out '%{http_code}\n' -m 5 http://127.0.0.1:1984/api | grep -Fx 401
+    curl --noproxy '*' --fail --silent --show-error -m 5 -u homeassistant:synthetic-core-password \
         http://127.0.0.1:1984/api | grep -F '"version"'
     if gateway=$(request http://172.30.32.1:1984/api 2>&1) || [[ "$gateway" != *"Connection refused"* ]]; then
         echo "Expected no Companion listener on the bridge gateway: $gateway" >&2

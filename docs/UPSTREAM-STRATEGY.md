@@ -45,6 +45,49 @@ Die Ziele sind nicht freigegeben. Anonyme Abfragen am 2026-12-04 UTC: GitHub-Rep
 - Git, Bash, Python 3, curl, tar und für den OCI-Import Skopeo und jq; ausgehender Zugriff auf die gepinnten Quellen und Basisimages sowie Alpine-, npm- und Go-Bezugsquellen inklusive Go-Checksum-Datenbank. Speicherplatz für die sieben Build-/Testartefakte und private Ablage für OCI-Layouts, SBOM, Provenance, Lizenzquellen und Protokolle. Der normale Workflow-Pfad mit `--load --provenance=false` prüft Start und Layer, liefert aber keine OCI-Bundles. Für die vollständige Abnahme auf einem anderen autorisierten Runner die Export-, Import- und Nachweiskommandos aus dem privaten Workflow-Pfad verwenden.
 - Für die Matrix auf einem bereitgestellten Linux-Host genügt Zugriff auf den konkreten Quellstand und Runner; kein Ring-Zugang, kein GHCR-Login und keine GitHub-Schreibrechte nötig. GitHub-Schreibzugriff ist für die private Actions-Alternative separat zu genehmigen, GHCR-Schreibzugriff erst für eine Veröffentlichung. Der hier verfügbare Docker-Kontext zeigt ausschließlich auf den blockierten lokalen Daemon.
 
+### Lokaler Test auf einem eigenen AMD64-Linux-Host
+
+[`tests/host-images.sh`](../tests/host-images.sh) baut standardmäßig **nur die beiden AMD64-Images** aus einem Git-Archiv und führt die korrigierten synthetischen Starttests aus. Dafür sind weder QEMU noch Skopeo, jq oder der zusätzliche BuildKit-Container erforderlich. Der Weg ist für den persönlichen Starttest gedacht; er baut keine Release-Artefakte.
+
+**Voraussetzungen:** Separate AMD64-Linux-Test-VM oder isolierter Testhost, lokaler Docker Engine am Standard-Socket, Docker Buildx, Git, Bash, Python 3, curl, iproute2 und GNU-Basiswerkzeuge. Richtwert: 4 vCPU, 8 GiB RAM und 20 GiB freier Docker-Speicher. Öffentliche Pulls der gepinnten Images und Zugriff auf Git-, Alpine-, npm- und Go-Bezugsquellen sind nötig. Ein echter AMD64-Containerstart mit Bind-Mount prüft früh, ob Docker die Datei des Testhosts sieht.
+
+**Isolation:** Docker muss in der Test-VM die Standard-Bridge und das temporäre interne Netz `172.30.32.0/23` anlegen dürfen. Der Companion prüft im **Netz der Test-VM** seine echten Listener; `1984`, `1985`, `8443`, `8554` und `8555` müssen frei sein. Nicht auf einem Produktiv-/HA-System ausführen. Das Skript ändert keine Firewall-, Routen-, Daemon- oder binfmt-Konfiguration von Hand. Docker verwaltet das temporäre Testnetz innerhalb der Test-VM. Keine echten Konten, Tokens, Geräte oder produktiven Mounts verwenden.
+
+Zuerst in der Host-Shell prüfen, ob der Checkout sichtbar und der Docker-Daemon ein anderer ist:
+
+```bash
+git -C /home/claude/projects/ring-mqtt-ha-app rev-parse --show-toplevel HEAD
+docker info --format '{{.Name}} {{.ID}} {{.KernelVersion}}'
+```
+
+In der Agentenumgebung hat der Checkout einen 9p-Mount; das beweist nicht, dass die Host-Shell denselben Pfad sieht. Der blockierte Agent-Daemon meldet ID `1287c616-464b-4afe-af9f-bfdcce5f5114` und Kernel `4.19.0-gvisor`. Dieselbe ID ist kein neuer Runner.
+
+Aus dem Checkout mit dem **geprüften lokalen Handoff-Commit** (Revision vor Verwendung mit `git rev-parse HEAD` bestätigen):
+
+```bash
+revision=$(git rev-parse HEAD)
+umask 077
+mkdir -p "$HOME/ring-host-evidence"
+source_tar="$HOME/ring-host-evidence/source-$revision.tar"
+git archive --format=tar "$revision" > "$source_tar"
+sha256sum "$source_tar"
+```
+
+Wenn die Test-VM keinen Zugriff auf den Checkout hat, nur dieses Archiv über eine bereits vorhandene private VM-Freigabe kopieren. Auf dem Ziel die SHA-256 mit der angezeigten Summe vergleichen und `source_tar` auf den dortigen absoluten Pfad setzen. Das Archiv enthält das Skript; weder ein Git-Push noch ein Repo-Login ist nötig. Auf der Test-VM:
+
+```bash
+mkdir -p "$HOME/ring-host-evidence"
+handoff=$(mktemp -d "$HOME/ring-host-evidence/handoff.XXXXXXXX")
+tar -xf "$source_tar" -C "$handoff" tests/host-images.sh
+bash "$handoff/tests/host-images.sh" --isolated-host "$source_tar" "$HOME/ring-host-evidence"
+```
+
+**Ergebnis:** `~/ring-host-evidence/ring-host.<ID>/` mit `revision`, `platform-probes.txt`, `results.txt` und je App `run.log`, `image-inspect.json`, Alpine-Paketinventar und `SHA256SUMS`. Ring enthält zusätzlich den Hash des tatsächlich gebauten `ringstream`. Erfolg sind zwei AMD64-`OK`-Zeilen in `results.txt`, jeweils erst nach dem Smoke. Der Lauf stoppt beim ersten Fehler; zur Auswertung genügen zunächst `revision`, `results.txt` (falls vorhanden) und das betroffene `run.log`.
+
+Die normalen Exit-/Signalpfade entfernen nur eigene Container, Testnetze, Image-Tags, temporäre Importdateien und gegebenenfalls den eigenen Buildx-Builder. Basisimage- und Build-Caches sowie Belege bleiben. Kein `prune`, kein Überschreiben bestehender Tags und kein Upload.
+
+**Separate Sieben-Plattform-Prüfung und OCI-Nachweise:** Auf einem bereits dafür eingerichteten, isolierten Runner `--full-matrix` an denselben Aufruf anhängen. Zusätzlich nötig: ARM- und AArch64-QEMU/binfmt mit `F`-Flag, Python ≥ 3.11, Skopeo und jq; das Skript installiert oder registriert nichts. Rechenrichtwert: 4 vCPU, 8–16 GiB RAM, 30 GiB frei für Docker und 10 GiB für Ergebnisse (40 GiB auf gemeinsamer Partition); unter Emulation kann der Lauf länger als eine Stunde dauern. Der Modus baut mit dem gepinnten CI-Builder/Scanner, verifiziert und importiert sieben OCI-Archive und kennzeichnet erst nach bestandenem Smoke alle sieben Zeilen mit `OK`. Neben den AMD64-Nachweistypen entstehen je Plattform `image.oci.tar`, `manifest.json`, SPDX-SBOM und Provenance. Damit stehen überprüfbare Einzelarchive zur Verfügung. Kombinierte Release-Indizes sowie vollständige Lizenztexte und korrespondierende Quellen bleiben ein eigener Freigabeschritt. Ein persönlicher AMD64-Lauf belegt keine ARM-Laufzeit und keine echte Supervisor-Installation.
+
 ### Private GitHub-Actions-Alternative
 
 Vor dem genehmigten Push am 2026-12-04 UTC geprüft: Die aktive `gh`-Identität `micschr0` hatte laut API Push-/Adminrechte auf `micschr0/agent-sandbox`. Das Repository war privat, kein Fork, nicht archiviert; `main` war der Default-Branch. Actions waren aktiviert, die Standard-Tokenrechte lesend. Die API zeigte einen Kollaborator (das Konto selbst), aktiviertes Forking, keine Repository-Actions-Secrets, Variablen oder Environments und keine registrierten Self-hosted Runner. Der Ziel-Ref war vor dem Push frei; `micschr0/ring-mqtt-ha-app-test` war auch authentifiziert nicht erreichbar (`404`).
