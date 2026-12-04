@@ -133,12 +133,29 @@ class VerifyOCI(unittest.TestCase):
         document["files"] = [{
             "SPDXID": "SPDXRef-file-hello",
             "fileName": "/hello",
-            "checksums": [{"algorithm": "SHA1", "checksumValue": "a" * 40}],
+            "checksums": [{"algorithm": "SHA256", "checksumValue": "a" * 64}],
         }]
         provenance = provenance_v1()
         del provenance["buildDefinition"]["resolvedDependencies"]
         result = self.check_bundle({SPDX: document, SLSA_1: provenance})
         self.assertEqual(set(result["predicates"]), {SPDX, SLSA_1})
+
+    def test_requires_a_usable_checksum_for_each_spdx_file(self):
+        for checksums in (
+            MISSING,
+            [],
+            [{"algorithm": "SHA256", "checksumValue": "a"}],
+            [{"algorithm": "SHA256", "checksumValue": "z" * 64}],
+            [{"algorithm": "unknown", "checksumValue": "a" * 64}],
+        ):
+            with self.subTest(checksums=checksums):
+                document = spdx()
+                file = {"SPDXID": "SPDXRef-unchecked", "fileName": "/unchecked"}
+                if checksums is not MISSING:
+                    file["checksums"] = checksums
+                document["files"] = [file]
+                with self.assertRaisesRegex(ValueError, "SPDX file checksum"):
+                    self.check_bundle({SPDX: document, SLSA_1: provenance_v1()})
 
     def test_accepts_material_with_no_captured_digest(self):
         provenance = provenance_v02()
@@ -182,6 +199,16 @@ class VerifyOCI(unittest.TestCase):
             with self.subTest(kind=kind, broken=broken):
                 with self.assertRaisesRegex(ValueError, "provenance"):
                     self.check_bundle({SPDX: spdx(), kind: broken})
+
+    def test_rejects_wrong_lengths_of_known_provenance_digests(self):
+        for algorithm, value in (("sha1", "a" * 39), ("sha256", "a"), ("sha512", "a" * 129)):
+            for kind, predicate in ((SLSA_02, provenance_v02()), (SLSA_1, provenance_v1())):
+                with self.subTest(algorithm=algorithm, kind=kind):
+                    materials = (predicate["materials"] if kind == SLSA_02
+                                 else predicate["buildDefinition"]["resolvedDependencies"])
+                    materials[0]["digest"] = {algorithm: value}
+                    with self.assertRaisesRegex(ValueError, "provenance material digest"):
+                        self.check_bundle({SPDX: spdx(), kind: predicate})
 
     def test_rejects_unknown_slsa_version_as_required_provenance(self):
         with self.assertRaisesRegex(ValueError, "Expected both"):

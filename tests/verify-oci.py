@@ -11,10 +11,40 @@ import tarfile
 SPDX = "https://spdx.dev/Document"
 SLSA_02 = "https://slsa.dev/provenance/v0.2"
 SLSA_1 = "https://slsa.dev/provenance/v1"
+DIGEST_HEX_LENGTH = {
+    "adler32": 8,
+    "md2": 32,
+    "md4": 32,
+    "md5": 32,
+    "sha1": 40,
+    "sha224": 56,
+    "sha256": 64,
+    "sha384": 96,
+    "sha512": 128,
+    "sha512-224": 56,
+    "sha512-256": 64,
+    "sha3-224": 56,
+    "sha3-256": 64,
+    "sha3-384": 96,
+    "sha3-512": 128,
+    "blake2b-256": 64,
+    "blake2b-384": 96,
+    "blake2b-512": 128,
+    "blake3": 64,
+    "ripemd160": 40,
+    "sm3": 64,
+}
 
 
 def has_text(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def valid_digest(algorithm, value, *, require_known=False):
+    if not has_text(algorithm) or not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]+", value):
+        return False
+    length = DIGEST_HEX_LENGTH.get(algorithm.lower().replace("_", "-"))
+    return not require_known if length is None else len(value) == length
 
 
 def is_timestamp(value):
@@ -51,6 +81,16 @@ def verify_spdx(predicate):
             for entry in entries
         ):
             raise ValueError(f"Invalid SPDX {collection} inventory")
+    for file in predicate.get("files", []):
+        checksums = file.get("checksums")
+        if not isinstance(checksums, list) or not any(
+            isinstance(checksum, dict)
+            and valid_digest(
+                checksum.get("algorithm"), checksum.get("checksumValue"), require_known=True
+            )
+            for checksum in checksums
+        ):
+            raise ValueError("Missing or invalid SPDX file checksum")
     if not (predicate.get("packages") or predicate.get("files")):
         raise ValueError("SPDX inventory contains no packages or files")
 
@@ -98,8 +138,7 @@ def verify_provenance(kind, predicate):
         if "digest" in material:
             digests = obj(material, "digest")
             if not digests or not all(
-                has_text(algorithm) and isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]+", value)
-                for algorithm, value in digests.items()
+                valid_digest(algorithm, value) for algorithm, value in digests.items()
             ):
                 raise ValueError("Invalid BuildKit provenance material digest")
 
