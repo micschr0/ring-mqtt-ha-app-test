@@ -47,7 +47,6 @@ jobs:
           bash -n tests/image-smoke.sh
           node --check tests/supervisor-smoke.mjs
           docker buildx build --check ring-mqtt
-          docker buildx build --check go2rtc-hevc-fix
   images:
     if: github.repository != 'micschr0/agent-sandbox' || github.ref != 'refs/heads/ring-mqtt-ci/2026.12.1' || (github.event_name == 'push' && github.event.repository.private && github.event.created && github.run_attempt == 1)
     runs-on: ubuntu-24.04
@@ -58,13 +57,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {app: ring-mqtt, arch: amd64, platform: linux/amd64}
-          - {app: ring-mqtt, arch: aarch64, platform: linux/arm64}
-          - {app: ring-mqtt, arch: armhf, platform: linux/arm/v6}
-          - {app: ring-mqtt, arch: armv7, platform: linux/arm/v7}
-          - {app: go2rtc-hevc-fix, arch: amd64, platform: linux/amd64}
-          - {app: go2rtc-hevc-fix, arch: aarch64, platform: linux/arm64}
-          - {app: go2rtc-hevc-fix, arch: armv7, platform: linux/arm/v7}
+          - {arch: amd64, platform: linux/amd64}
+          - {arch: aarch64, platform: linux/arm64}
+          - {arch: armhf, platform: linux/arm/v6}
+          - {arch: armv7, platform: linux/arm/v7}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,7 +73,7 @@ jobs:
           cache-image: false
       - name: Build and verify image contents
         env:
-          APP: ${{ matrix.app }}
+          APP: ring-mqtt
           ARCH: ${{ matrix.arch }}
           PLATFORM: ${{ matrix.platform }}
         run: |
@@ -153,28 +149,22 @@ jobs:
           if grep -Eq '(^|/)(AGENTS\.md|\.agent-work|\.git)(/|$)' "$RUNNER_TEMP/image-files"; then
             exit 1
           fi
-          if [[ "$APP" == ring-mqtt ]]; then
-            grep -Fx 'etc/s6-overlay/s6-rc.d/user/type' "$RUNNER_TEMP/image-files"
-            grep -Fx 'opt/ring-mqtt/lib/app-security.js' "$RUNNER_TEMP/image-files"
-            grep -Fx 'opt/ring-mqtt-dev/ringstream/ringstream' "$RUNNER_TEMP/image-files"
-            grep -Fx 'usr/bin/ffmpeg' "$RUNNER_TEMP/image-files"
-            docker run --rm --platform "$PLATFORM" --network none \
-              --entrypoint /usr/local/bin/node "$image" --version | grep -Fx v22.23.5
-            docker run --rm --platform "$PLATFORM" --network none \
-              --entrypoint /usr/bin/ffmpeg "$image" -hide_banner -encoders > "$RUNNER_TEMP/encoders"
-            grep -q 'libx264' "$RUNNER_TEMP/encoders"
-            grep -q 'libopus' "$RUNNER_TEMP/encoders"
-          else
-            grep -Fx 'usr/local/bin/go2rtc-launcher' "$RUNNER_TEMP/image-files"
-            docker run --rm --platform "$PLATFORM" --network none \
-              --entrypoint /usr/local/bin/go2rtc "$image" --version
-          fi
-          bash tests/image-smoke.sh "$APP" "$PLATFORM" "$image"
+          grep -Fx 'etc/s6-overlay/s6-rc.d/user/type' "$RUNNER_TEMP/image-files"
+          grep -Fx 'opt/ring-mqtt/lib/app-security.js' "$RUNNER_TEMP/image-files"
+          grep -Fx 'opt/ring-mqtt-dev/ringstream/ringstream' "$RUNNER_TEMP/image-files"
+          grep -Fx 'usr/bin/ffmpeg' "$RUNNER_TEMP/image-files"
+          docker run --rm --platform "$PLATFORM" --network none \
+            --entrypoint /usr/local/bin/node "$image" --version | grep -Fx v22.23.5
+          docker run --rm --platform "$PLATFORM" --network none \
+            --entrypoint /usr/bin/ffmpeg "$image" -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          grep -q 'libx264' "$RUNNER_TEMP/encoders"
+          grep -q 'libopus' "$RUNNER_TEMP/encoders"
+          bash tests/image-smoke.sh "$PLATFORM" "$image"
       - name: Retain private OCI evidence
         if: env.PRIVATE_OCI == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: oci-${{ matrix.app }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: oci-ring-mqtt-${{ matrix.arch }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/oci-evidence/
           retention-days: 1
           compression-level: 0

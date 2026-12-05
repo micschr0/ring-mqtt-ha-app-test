@@ -2,7 +2,17 @@
 
 Stand: 2026-12-04 (UTC). App-Teststand `2026.12.1`, Baseline-Commit `322340967d7c06dd8234ef522a795422fcc3e195`. Linux `amd64`, Docker `29.1.3`/BuildKit `0.26.2`, Node `22.23.5`/`26.14.0` und Go `1.27.4`, ausschließlich synthetische Eingaben. Die lokalen Nachweise ersetzen weder einen Supervisor- noch einen Hardware-Test.
 
+## Prüfung nach Entfernung des go2rtc-Companion
+
+Der lokale Ring-MQTT-Kandidat enthält nur noch `ring-mqtt/config.yaml`. Das App-Manifest und sämtliche Dateien unter `ring-mqtt/` sind gegenüber `1d195cf` unverändert. Der separate Companion samt Host-Netz, Core-API-Berechtigung, Build und Tests ist entfallen. Die nachfolgenden Berichte mit sieben Plattformjobs beziehen sich auf frühere Prüfstände mit beiden Apps.
+
+- **Bestanden:** `actionlint 1.7.12`, ShellCheck und Bash-Syntax der beiden Smoke-Skripte, `docker buildx build --check ring-mqtt`, 29 Python-Regressionstests mit simuliertem Docker und zehn Node-Tests für App-Sicherheit und Ingress. Ein voller temporärer Datenträger löste beim ersten Python-Lauf Schreibfehler aus; die Wiederholung auf `/var/tmp` lief vollständig durch.
+- **Bestanden:** Supervisor-Quellschema `2026.12.0` und Abgleich mit exakt vier Ring-MQTT-Buildjobs (`amd64`, `aarch64`, `armhf`, `armv7`); Warnungen zu den beiden veralteten 32-Bit-Zielen wie in der Baseline. Der statische Score für Ring-MQTT beträgt weiterhin 7/8.
+- **Offen:** neuer vollständiger Image-Build mit Container-Smoke, Store-Import, Installation, Upgrade und echtes Dashboard-Livebild. Der lokale gVisor-Docker-Daemon hat weiterhin keine Standard-Bridge. Der Quellstand wurde nicht veröffentlicht.
+
 ## Abnahmestand zur Übergabe
+
+Historischer Stand vor Entfernung des Companion.
 
 | Prüfziel | Stand am 2026-12-04 UTC |
 |---|---|
