@@ -1,6 +1,6 @@
 # Threat Model
 
-Stand: `2026.12.1`. Zielsystem: Home Assistant OS mit Supervisor in Schutzmodus. Die Test-Apps werden als separate Identitäten installiert. Siehe [Architektur](ARCHITECTURE.md) und [Abnahmegrenzen](UPSTREAM-STRATEGY.md#abnahmegrenzen).
+Stand: `2026.12.1`. Zielsystem: Home Assistant OS mit Supervisor in Schutzmodus. Die Ring-MQTT-Test-App hat eine eigene Identität. Der frühere go2rtc-Companion mit Host-Netz und Core-API-Zugriff gehört nicht mehr zum Teststand. Siehe [Architektur](ARCHITECTURE.md) und [Abnahmegrenzen](UPSTREAM-STRATEGY.md#abnahmegrenzen).
 
 ## Assets
 
@@ -18,14 +18,13 @@ Stand: `2026.12.1`. Zielsystem: Home Assistant OS mit Supervisor in Schutzmodus.
 | Ring-MQTT → Ring-Dienste | Externe Cloud | HTTPS und Ring-Sitzung; Quell- und CI-Tests nutzen synthetische Daten. Cloud-Ausfall, Drittcode, Kontosperren und legitime Ring-API-Änderungen bleiben möglich. |
 | Supervisor → Bashio → Ring-MQTT → MQTT-Broker | Dienst-, Container- und ggf. LAN-Grenze | Supervisor-Dienst liefert Host/Zugangsdaten; Bashio-Token wird nach Abfrage aus der Node-Prozessumgebung entfernt. `mqtts://` für externe Broker; klare Ausnahme für `core-mosquitto` und bewusstes Opt-in für Altbetrieb. Broker und Zugriffsregeln bleiben vertrauenswürdig. |
 | MQTT-Teilnehmer ↔ Broker ↔ Ring-MQTT | Gerätebefehle, Metadaten und Aufzeichnungszugang | Beschränke Lese-/Schreib-ACLs auf benötigte Topics; Publish auf Befehlstopics kann legitime Ring-Aktionen anstoßen. Discovery/Status können Zugangsdaten und Gerätekennungen enthalten. Das Ereignis-Attribut enthält weiterhin die signierte Aufnahme-URL, die Topic-Leser, Broker und HA bis zu ihrem Ablauf wie ein Geheimnis behandeln müssen. Interner Aedes-Broker bindet nur Loopback. |
-| Kamera/Ring ↔ Ring-MQTT ↔ integriertes go2rtc oder `ringstream` → HA/RTSP-Client | Medien- und Containergrenze | Stable-go2rtc startet mit HTTP-, SRTP- und WebRTC-Listener aus. RTSP-Leser außerhalb des Ring-Loopbacks brauchen Zugangsdaten; Stable-Publishing bleibt lokal, `ringstream` verlangt zusätzlich ein Ereignis-Token. Kein HA-Host-Port per Default. RTSP verschlüsselt den Stream nicht. Bewusst konfigurierte RTSP-Eingänge des Companion behalten ihre eigenen Zugriffsregeln. |
-| HA Core/Browser → optionaler Companion → gewünschte Quellen | Host-Netz, API, persistente App-Konfiguration | Die go2rtc-API lauscht auf einem privaten Unix-Socket. Getrennte Zugänge: administrativer Ingress mit Peer- und Origin-Prüfung sowie optionaler passwortgeschützter Loopback-Proxy für Core. Medienserver bleiben ohne Freigabe auf einem mit Host-Netz-Peers geteilten Loopback; HomeKit-Pairing und Tunnel benötigen explizit aktivierten Medienzugriff. HAP, RTMP und Wyoming verwenden ihre eigenen Protokolle, keine RTSP-Anmeldung. Aktive Quellen und `exec`-Befehle stammen aus vertrauenswürdiger Admin-Konfiguration. |
-| Container ↔ `/data`, `/ssl`, Companion-`/config` ↔ Backup | Host-Dateisystem und Sicherungsmedium | App-eigenes `/data` bzw. `/config`; Zertifikate und Medien nur lesbar. Modus `0600` bei privaten Zustandsdateien; Ring-Token und API-Optionen liegen im Klartext innerhalb der App-Sandbox. Backup verschlüsseln, Zugriff beschränken, bei Verlust Zugangsdaten widerrufen/ersetzen. |
+| Kamera/Ring ↔ Ring-MQTT ↔ integriertes go2rtc oder `ringstream` → HA/RTSP-Client | Medien- und Containergrenze | Stable-go2rtc startet mit HTTP-, SRTP- und WebRTC-Listener aus. RTSP-Leser außerhalb des Ring-Loopbacks brauchen Zugangsdaten; Stable-Publishing bleibt lokal, `ringstream` verlangt zusätzlich ein Ereignis-Token. Kein HA-Host-Port per Default. RTSP verschlüsselt den Stream nicht. |
+| Container ↔ `/data`, `/ssl` ↔ Backup | Host-Dateisystem und Sicherungsmedium | App-eigenes `/data`; Zertifikate nur lesbar. Modus `0600` bei privaten Zustandsdateien; Ring-Token und App-Optionen liegen im Klartext innerhalb der App-Sandbox. Backup verschlüsseln, Zugriff beschränken, bei Verlust Zugangsdaten widerrufen/ersetzen. |
 | Upstream/Registry → Build → Supervisor | Externe Lieferkette | Unveränderliche Basis-Digests und npm-Lockfile, keine npm-Install-Skripte, keine Laufzeit-Branch-Downloads. Eine Image-Verteilung bleibt separat zu prüfen. Digest-Integrität beweist keine Freiheit von Schwachstellen. |
 
 ## Priorität und Abnahme
 
-1. **Hoch:** direkten Login-/Managementzugriff und aus dem Companion erreichbare sensible API einschränken, schreibbaren HA-Core-Konfigurationsmount entfernen, zugänglichen RTSP-Standard absichern, nachweislich verwendete hoch/kritisch bewertete Abhängigkeiten und veränderliche Laufzeit-Quellen behandeln.
+1. **Hoch:** direkten Login-Zugriff einschränken, zugänglichen RTSP-Standard absichern, nachweislich verwendete hoch/kritisch bewertete Abhängigkeiten und veränderliche Laufzeit-Quellen behandeln.
 2. **Mittel:** unnötige Videogeräte am Ring-Container entfernen, Diagnose- und Backup-Daten schützen, verschlüsselte MQTT-Verbindungen und restriktive ACLs einsetzen.
 3. **Ergänzend:** AppArmor/effektive Rechte unter echtem Supervisor prüfen. Der Supervisor-Score ändert sich durch mehrere dieser Maßnahmen nicht.
 

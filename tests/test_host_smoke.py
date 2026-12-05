@@ -173,7 +173,6 @@ class HostSmoke(unittest.TestCase):
             "DOCKER_CONTEXT": "default",
         }
         self.stub("docker", "#!/usr/bin/env python3\n" + textwrap.dedent(DOCKER))
-        self.stub("ss", "#!/bin/sh\nexit 0\n")
         self.stub("ip", "#!/bin/sh\nprintf '[]\\n'\n")
 
     def stub(self, name, content):
@@ -188,7 +187,7 @@ class HostSmoke(unittest.TestCase):
         )
 
     def smoke(self, scenario):
-        return self.run_script("image-smoke.sh", scenario, "ring-mqtt", "linux/amd64", "fixture")
+        return self.run_script("image-smoke.sh", scenario, "linux/amd64", "fixture")
 
     def docker_calls(self):
         return list(map(json.loads, self.calls.read_text().splitlines()))
@@ -280,12 +279,11 @@ class HostSmoke(unittest.TestCase):
 
     def run_image_host(self, scenario, full=False):
         source = self.work / "repo"
-        for app in ("ring-mqtt", "go2rtc-hevc-fix"):
-            (source / app).mkdir(parents=True, exist_ok=True)
-            (source / app / "config.yaml").write_text('version: "2026.12.1"\n')
+        (source / "ring-mqtt").mkdir(parents=True)
+        (source / "ring-mqtt/config.yaml").write_text('version: "2026.12.1"\n')
         (source / "tests").mkdir()
         (source / "tests/image-smoke.sh").write_text(
-            '[[ $3 =~ ^sha256:[0-9a-f]{64}$ ]]\nprintf "%s\\n" "$3" >> "$CALLS.smoke"\n'
+            '[[ $2 =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1\nprintf "%s\\n" "$2" >> "$CALLS.smoke"\n'
         )
         if full:
             config = b"{}"
@@ -322,8 +320,8 @@ class HostSmoke(unittest.TestCase):
     def test_existing_tag_does_not_affect_amd64_smoke(self):
         result, calls = self.run_image_host("image-existing-tag")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls.with_suffix(".jsonl.smoke").read_text().splitlines(), [IMAGE, IMAGE])
-        self.assertEqual(sum(args[:2] == ["buildx", "build"] for args in calls), 2)
+        self.assertEqual(self.calls.with_suffix(".jsonl.smoke").read_text().splitlines(), [IMAGE])
+        self.assertEqual(sum(args[:2] == ["buildx", "build"] for args in calls), 1)
 
     def test_daemon_error_during_image_inspect_aborts(self):
         result, calls = self.run_image_host("image-inspect-error")
@@ -370,8 +368,8 @@ class HostSmoke(unittest.TestCase):
     def test_full_matrix_uses_only_the_reported_untagged_image_id(self):
         result, calls = self.run_image_host("image-full-success", full=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls.with_suffix(".jsonl.smoke").read_text().splitlines(), [LOADED_IMAGE] * 7)
-        self.assertEqual(sum(args[0] == "load" for args in calls), 7)
+        self.assertEqual(self.calls.with_suffix(".jsonl.smoke").read_text().splitlines(), [LOADED_IMAGE] * 4)
+        self.assertEqual(sum(args[0] == "load" for args in calls), 4)
 
     def test_builder_name_collision_fails_without_use_or_removal(self):
         result, calls = self.run_image_host("image-builder-existing", full=True)

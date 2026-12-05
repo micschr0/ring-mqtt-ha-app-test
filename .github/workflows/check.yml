@@ -1,4 +1,4 @@
-name: Verify AMD64 test apps
+name: Verify Ring-MQTT on AMD64
 
 on: workflow_dispatch
 
@@ -35,7 +35,7 @@ jobs:
           done
       - name: Test Ring sign-in with a synthetic client
         run: node --experimental-test-module-mocks --test tests/web-service.test.mjs
-      - name: Build and smoke-test both AMD64 app images
+      - name: Build and smoke-test the AMD64 Ring-MQTT image
         run: |
           archive="$RUNNER_TEMP/ring-source.tar"
           git archive --format=tar HEAD > "$archive"
