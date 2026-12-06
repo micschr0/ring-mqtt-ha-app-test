@@ -4,12 +4,20 @@ Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein 
 
 ## Erstinstallation
 
-1. Im App-Store unter **⋮ → Repositories** `https://github.com/micschr0/ring-mqtt-ha-app-test#amd64-preview` hinzufügen.
-2. **Ring-MQTT (AMD64-Vorschau)** auswählen und **Installieren** anklicken. Supervisor baut vor Ort und benötigt Zugriff auf den öffentlichen Fork sowie Docker Hub, Alpine, npm und den Go-Modulproxy. Der Vorschau-Branch hat einen eigenen Store-Eintrag und eigene App-Daten.
+1. Im App-Store unter **⋮ → Repositories** `https://github.com/micschr0/ring-mqtt-ha-app-test` hinzufügen.
+2. **Ring-MQTT (AMD64-Vorschau)** auswählen und **Installieren** anklicken. Supervisor baut vor Ort und benötigt Zugriff auf den öffentlichen Fork sowie Docker Hub, Alpine, npm und die Go-Moduldienste.
 3. Die [MQTT-Voraussetzungen](#mqtt) erfüllen, frisch starten und die Weboberfläche über einen **HA-Administrator** öffnen. Der Starter prüft `/info` über den App-Socket und bricht bei fehlendem Socket oder einem zu alten, unbekannten oder vorläufigen Supervisor-Stand ab. Bei **HTTP 403 schon beim Öffnen** HA-Rolle und Ingress prüfen: Der Fork verlangt neben Supervisor-Quelladresse und Benutzer-ID den vom Supervisor gesetzten Gruppenheader `X-Remote-User-Groups` mit `system-admin`. Ingress-Schutz nicht umgehen und Port `55123` nicht freigeben.
 4. Ring-Anmeldung und 2FA nur selbst im Admin-Ingress durchführen. Der Fork meldet Erfolg erst nach Profilprüfung und Speichern des Refresh-Tokens. Bei einem Speicherfehler den freien Platz und die Schreibbarkeit der App-Daten prüfen. Nach einem regulären App-Neustart muss sich die App ohne erneute Anmeldung verbinden.
 
 **Vor einem echten Login:** Nach dem Verbindungsaufbau ruft die App `getLocations()` auf. Das SDK registriert Push, sendet ein Geräte-`PATCH` für das Push-Token und abonniert Klingel- und Bewegungsereignisse per `POST`. Das gehört zum normalen Ablauf, auch bei `enable_cameras: false`. `location_ids` ist ein Filter für die App, keine Schreibsperre. Der Host braucht funktionierende DNS- und ausgehende Verbindungen zu Ring sowie für Push; der SDK-Hinweis nennt `mtalk.google.com` über TCP `5228`. Der Refresh-Token liegt in privaten App-Daten und darf nicht in geteilte Backups oder Diagnosen gelangen.
+
+## Update von 2026.12.1
+
+Für eine bestehende Installation von der Repository-URL ohne `#amd64-preview` ist dies ein Update derselben App. Es ist nur für AMD64 mit stabilem Supervisor ab `2026.12.0` vorgesehen; der Upgrade-Pfad ist noch ungeprüft. Vor dem Update ein verschlüsseltes Backup von App und Konfiguration außerhalb des Hosts sichern.
+
+- Wenn `mqtt_url` noch `auto_hostname` enthält, bei Verwendung des lokalen Mosquitto-Diensts den Host durch `core-mosquitto:1883` ersetzen. Die Standard-URL ist `mqtt://auto_username:auto_password@core-mosquitto:1883`. Für externe Broker gilt die unten beschriebene TLS-Konfiguration.
+- Die alte `branch: dev`-Variante und der Legacy-Ingress-Zugang entfallen. Wer darauf angewiesen ist, sollte vorerst bei der vorhandenen Version bleiben. Die neuen Standardwerte ersetzen gespeicherte Einstellungen nicht automatisch.
+- Eine bereits über `#amd64-preview` installierte Instanz hat weiterhin eigene App-Daten. Beide Einträge nicht gleichzeitig mit denselben Ring-Geräten am selben Broker betreiben.
 
 ## MQTT
 
@@ -35,4 +43,4 @@ Beim Vorgängerkandidaten lieferten Live- und Aufnahmerouten mit synthetischen M
 
 ## Rückweg
 
-Bei unerwartetem Verhalten zuerst die Vorschau-App stoppen. Nur die für den Test angelegten Kamera-Integrationen und Zugänge zurücknehmen; den gemeinsam genutzten MQTT-Broker und seine Topics nicht pauschal löschen. Nach einem echten Login kann der Kontoinhaber die Testsitzung bei Ring widerrufen. Vor Änderungen ein verschlüsseltes Backup von HA-Konfiguration und relevanten App-Daten außerhalb des Hosts sichern. Die Vorschau migriert keine vorhandene App; ein wiederhergestelltes Ring-Token kann bereits abgelaufen oder rotiert sein.
+Bei unerwartetem Verhalten zuerst die App stoppen. Nur die für den Test angelegten Kamera-Integrationen und Zugänge zurücknehmen; den gemeinsam genutzten MQTT-Broker und seine Topics nicht pauschal löschen. Nach einem echten Login kann der Kontoinhaber die Testsitzung bei Ring widerrufen. Bei einem fehlgeschlagenen Update das vorab gesicherte Backup der bisherigen App wiederherstellen. Ein wiederhergestelltes Ring-Token kann bereits abgelaufen oder rotiert sein.

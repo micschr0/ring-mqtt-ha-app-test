@@ -1,6 +1,6 @@
 # Ring-MQTT für Home Assistant
 
-Eigenständige Home-Assistant-Vorschau `2026.12.4` für **AMD64** und einen stabilen Supervisor ab `2026.12.0`. In Home Assistant `https://github.com/micschr0/ring-mqtt-ha-app-test#amd64-preview` als App-Repository hinzufügen und **Ring-MQTT (AMD64-Vorschau)** installieren. Der [App-Guide](ring-mqtt/DOCS.md) beschreibt den Erststart und den Test mit Klingel, Livebild und Aufnahme.
+Experimentelle Home-Assistant-App `2026.12.4` für **AMD64** und einen stabilen Supervisor ab `2026.12.0`. In Home Assistant `https://github.com/micschr0/ring-mqtt-ha-app-test` als App-Repository hinzufügen und **Ring-MQTT (AMD64-Vorschau)** installieren. Der [App-Guide](ring-mqtt/DOCS.md) beschreibt den Erststart und den Test mit Klingel, Livebild und Aufnahme.
 
 ## Quelle und Build
 
@@ -8,9 +8,11 @@ Supervisor baut beim Installieren lokal. Der Dockerfile lädt Commit `3dc47ee884
 
 Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, gehärtetes go2rtc und Alpines FFmpeg `9.1-r0` unter `/usr/bin/ffmpeg`. Go `1.27.4` baut go2rtc aus Upstream `v1.10.0` mit den Build-Dateien des gepinnten Forks. Das Image-Rezept übernimmt die exakte go2rtc-MIT-Lizenz und die Notices der eingebundenen Go-Module. Der Build übernimmt die unveränderten npm-Manifeste und `vendor/camera-utils` vor `npm ci` und verlangt die FFmpeg-Encoder `libx264`, `libopus` und `aac`.
 
-## Abgrenzung
+## Vor einem Update von `2026.12.1`
 
-Die Vorschau nutzt eine eigene Store-Identität. Sie aktualisiert die App im Hauptbranch nicht. Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und den Prüfstand.
+Die Repository-URL und der App-Slug bleiben gleich. Home Assistant behandelt `2026.12.4` als Update und verwendet gespeicherte Einstellungen weiter. Vorhandene Installationen sollten vor dem Update die [Hinweise zu Kompatibilität, MQTT und Backup](ring-mqtt/DOCS.md#update-von-2026121) lesen. Für `aarch64`, `armhf` und `armv7` wird diese Version nicht angeboten.
+
+Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und den Prüfstand.
 
 ## Lizenz
 

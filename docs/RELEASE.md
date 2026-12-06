@@ -4,9 +4,9 @@
 
 Die App verwendet `YYYY.M.N`: UTC-Jahr, Monat und fortlaufende Paketnummer im Monat. Die Version in `ring-mqtt/config.yaml` und der Standardwert für `BUILD_VERSION` im Dockerfile bleiben synchron. Die Ring-MQTT-Version und der vollständige Fork-Commit sind davon unabhängig.
 
-Die experimentelle Vorschau `2026.12.4` startet manuell. Mit dem Repository `https://github.com/micschr0/ring-mqtt-ha-app-test#amd64-preview` hat sie den vollständigen Slug `dfa6ce54_ring_mqtt_test`. Die App im Hauptbranch `0d33c41d_ring_mqtt_test` bleibt eigenständig. Beide dürfen dieselben Ring-Geräte nicht gleichzeitig über denselben MQTT-Broker integrieren.
+Die experimentelle App `2026.12.4` startet manuell. Mit dem Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` behält sie den vollständigen Slug `0d33c41d_ring_mqtt_test`. Eine bereits über den Vorschau-Branch `#amd64-preview` installierte Instanz hat dagegen den Slug `dfa6ce54_ring_mqtt_test` und eigene Daten.
 
-Die Vorschau deklariert nur AMD64. Der Hauptbranch behält seine bestehenden Architekturen und Optionen. Die Vorschau übernimmt keine gespeicherten App-Daten.
+Diese Version deklariert nur AMD64. Die bisherige App deklarierte auch AArch64, armhf und armv7. Gespeicherte Einstellungen von Installationen mit unveränderter Repository-URL bleiben beim Update relevant; siehe [Update-Hinweise](../ring-mqtt/DOCS.md#update-von-2026121).
 
 ## Effektive Berechtigungen
 
@@ -20,4 +20,4 @@ Die Supervisor-Semantik ist an den offiziellen Quellen für `2026.12.0` nachvoll
 
 Der Dockerfile bindet den Fork-Commit und das daraus erzeugte Git-Archiv. go2rtc baut aus Upstream-Commit `e220416fd477324be6d4e85491b1b2903a8bf4ee` über das durch die Go-Prüfsummendatenbank gebundene Modul `v1.10.0` und den Patch aus dem Fork. Das Rezept prüft die MIT-Lizenz und kopiert sie mit den Go-Notices ins lokal von Supervisor gebaute Image.
 
-Für diese Vorschau sind Store-Erkennung, Image-Build und Start auf dem AMD64-Zielsystem sowie Ring-Anmeldung, Klingelereignis, Livebild und eine vorhandene Aufnahme noch zu prüfen. Die [App-Anleitung](../ring-mqtt/DOCS.md) beschreibt den Ablauf. Ein Upgrade vom Hauptbranch ist kein Prüfziel der Vorschau.
+Für diese Version sind Store-Erkennung, Image-Build und Start auf dem AMD64-Zielsystem sowie Ring-Anmeldung, Klingelereignis, Livebild und eine vorhandene Aufnahme noch zu prüfen. Die [App-Anleitung](../ring-mqtt/DOCS.md) beschreibt den Ablauf. Ein Upgrade von `2026.12.1` wurde nicht geprüft.
