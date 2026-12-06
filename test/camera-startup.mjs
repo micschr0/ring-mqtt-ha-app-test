@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import * as fs from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -18,6 +19,7 @@ if (!isMainThread) {
     assert.equal(process.env.SUPERVISOR_SOCKET, undefined)
     assert.equal(process.env.HAMQTTUSER, undefined)
     assert.equal(process.env.HAMQTTPASS, undefined)
+    assert.ok(!process.env.DEBUG)
 } else if (process.env.RING_MQTT_CAMERA_FIXTURE) {
     const app = process.cwd()
     mock.module('node:fs/promises', { namedExports: { ...fs,
@@ -60,7 +62,17 @@ if (!isMainThread) {
                     assert.ok(config.data.brokerOptions.cert.length)
                     assert.ok(config.data.brokerOptions.key.length)
                 }
-                if (process.env.RING_MQTT_CAMERA_FIXTURE !== 'camera') {
+                if (process.env.RING_MQTT_CAMERA_FIXTURE === 'camera debug on') {
+                    const debug = createRequire(join(app, 'package.json'))('debug')
+                    debug('ring-mqtt')(new Error('synthetic-ring-token'))
+                    debug('ring-mqtt')('Attempting connection to MQTT broker... synthetic-mqtt-secret')
+                    debug('ring-mqtt')('%s', 'synthetic-format-secret')
+                    for (const namespace of ['ring-attr', 'ring-disc', 'ring-wrtc', 'ring-rtsp', 'ring-mqtt:extra']) {
+                        assert.equal(debug.enabled(namespace), false)
+                        debug(namespace)('Detected runmode: addon')
+                    }
+                }
+                if (!process.env.RING_MQTT_CAMERA_FIXTURE.startsWith('camera')) {
                     process.stdout.write('Production entrypoint listening.\n', () => process.exit(0))
                     return
                 }
@@ -118,7 +130,10 @@ if (!isMainThread) {
             { name: 'explicit local credentials', url: 'mqtt://explicit-user:synthetic@core-mosquitto:1883',
                 version: '2027.1.0', mqttOptions: '--keepalive=30', requests: ['/info', '/services/mqtt'] },
             { name: 'external TLS with CA and client certificate', url: tls,
-                mqttOptions: `--ca=${ca},--cert=${cert},--key=${key}`, requests: ['/info'] },
+                debug: false, mqttOptions: `--ca=${ca},--cert=${cert},--key=${key}`, requests: ['/info'] },
+            { name: 'camera debug on', debug: true, requests: ['/info', '/services/mqtt'] },
+            { name: 'debug string rejected', debug: 'synthetic-invalid-debug', requests: [], failure: /debug must be a boolean/ },
+            { name: 'debug null rejected', debug: null, requests: [], failure: /debug must be a boolean/ },
             { name: 'missing socket', noSocket: true, requests: [] },
             { name: 'old Supervisor', version: '2026.10.0', requests: ['/info'] },
             { name: 'missing version', version: null, requests: ['/info'] },
@@ -152,10 +167,11 @@ if (!isMainThread) {
             await once(supervisor, 'listening')
             try {
                 await fs.writeFile(join(app, 'options.json'), JSON.stringify({
-                    mqtt_url: check.url ?? local, mqtt_options: check.mqttOptions ?? '', enable_cameras: index === 0
+                    mqtt_url: check.url ?? local, mqtt_options: check.mqttOptions ?? '',
+                    enable_cameras: check.name.startsWith('camera'), debug: check.debug
                 }))
                 const env = { ...process.env, RING_MQTT_CAMERA_FIXTURE: check.name, NODE_OPTIONS: '',
-                    SUPERVISOR_TOKEN: 'synthetic-supervisor', HASSIO_TOKEN: 'synthetic-legacy' }
+                    DEBUG: '*', SUPERVISOR_TOKEN: 'synthetic-supervisor', HASSIO_TOKEN: 'synthetic-legacy' }
                 delete env.HAMQTTUSER
                 delete env.HAMQTTPASS
                 delete env.MQTTJS_SOCKS_PROXY
@@ -165,15 +181,23 @@ if (!isMainThread) {
                 const child = run(process.execPath, [
                     '--experimental-test-module-mocks', '--import', fileURLToPath(import.meta.url), ...args
                 ], { cwd: app, timeout: 20000, env })
-                if (index < 3) {
+                if (index < 4) {
                     const { stdout, stderr } = await child
                     assert.match(stdout, /Production entrypoint (started the real camera worker|listening)/, `${check.name}: ${stderr}`)
+                    if (check.debug) {
+                        assert.match(stdout, /^ring-mqtt Detected runmode: addon$/m)
+                        assert.match(stdout, /^ring-mqtt Successfully started the ring-mqtt web UI$/m)
+                    } else {
+                        assert.doesNotMatch(stdout, /^ring-mqtt /m)
+                    }
+                    assert.doesNotMatch(stderr, /\bring-(mqtt|attr|disc|wrtc|rtsp)\b/)
+                    assert.doesNotMatch(stdout + stderr, /synthetic-(password|supervisor|legacy|ring-token|mqtt-secret|format-secret)/)
                     process.stdout.write(stdout)
                 } else {
                     await assert.rejects(child, error => {
                         assert.equal(error.code, 1)
-                        assert.match(error.stderr, /Ring-MQTT startup blocked:/)
-                        assert.doesNotMatch(error.stderr, /synthetic-(password|supervisor|legacy)/)
+                        assert.match(error.stderr, check.failure ?? /Ring-MQTT startup blocked:/)
+                        assert.doesNotMatch(error.stdout + error.stderr, /synthetic-(password|supervisor|legacy|invalid-debug)/)
                         return true
                     })
                     console.log(`Rejected: ${check.name}`)

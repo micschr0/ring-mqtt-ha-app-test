@@ -1,4 +1,4 @@
-# Ring-MQTT 2026.12.5 – AMD64-Vorschau
+# Ring-MQTT 2026.12.6 – AMD64-Vorschau
 
 Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein vollständiger isolierter AMD64-Image-Build, ein Start aus diesem Image und die Abnahme auf HA OS stehen aus.
 
@@ -18,6 +18,12 @@ Für eine bestehende Installation von der Repository-URL ohne `#amd64-preview` i
 - Wenn `mqtt_url` noch `auto_hostname` enthält, bei Verwendung des lokalen Mosquitto-Diensts den Host durch `core-mosquitto:1883` ersetzen. Die Standard-URL ist `mqtt://auto_username:auto_password@core-mosquitto:1883`. Für externe Broker gilt die unten beschriebene TLS-Konfiguration.
 - Die alte `branch: dev`-Variante und der Legacy-Ingress-Zugang entfallen. Wer darauf angewiesen ist, sollte vorerst bei der vorhandenen Version bleiben. Die neuen Standardwerte ersetzen gespeicherte Einstellungen nicht automatisch.
 - Eine bereits über `#amd64-preview` installierte Instanz hat weiterhin eigene App-Daten. Beide Einträge nicht gleichzeitig mit denselben Ring-Geräten am selben Broker betreiben.
+
+## Diagnoseprotokoll
+
+Für zusätzliche Statusmeldungen unter **Konfiguration** `debug: true` setzen, speichern und die App neu starten. Die Meldungen erscheinen im App-Protokoll. Standard ist `false`; fehlt die Option bei einer bestehenden Installation, bleibt sie aus.
+
+Die Diagnose zeigt ausgewählte feste Meldungen zum Start der Weboberfläche und zur MQTT-Verbindung. Rohe Fehler, MQTT-Nutzdaten, Geräte- und Discovery-Daten sowie RTSP- und WebRTC-Debugmeldungen bleiben ausgeschlossen. Das gilt für die zusätzlichen Debugmeldungen; übrige App-Protokolle vor dem Teilen weiterhin auf sensible Angaben prüfen.
 
 ## MQTT
 

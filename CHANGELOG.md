@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.6 – Optionale Diagnosemeldungen
+
+- `debug` schaltet ausgewählte Start- und MQTT-Statusmeldungen im App-Protokoll ein. Standardmäßig bleibt die Diagnose aus.
+
 ## 2026.12.5 – Einstufiger AMD64-Build
 
 - Ein Docker-Build-Schritt für den App- und go2rtc-Quellcode in einer einzigen Image-Stufe. Der Build ist auf den Fork-Stand `ef14c45` fest gepinnt und prüft das Quellarchiv und den RTSP-Härtungsmarker.

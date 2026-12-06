@@ -4,7 +4,7 @@
 
 Die App verwendet `YYYY.M.N`: UTC-Jahr, Monat und fortlaufende Paketnummer im Monat. Die Version in `ring-mqtt/config.yaml` und der Standardwert für `BUILD_VERSION` im Dockerfile bleiben synchron. Die Ring-MQTT-Version und der vollständige Fork-Commit sind davon unabhängig.
 
-Die experimentelle App `2026.12.5` startet manuell. Mit dem Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` behält sie den vollständigen Slug `0d33c41d_ring_mqtt_test`. Eine bereits über den Vorschau-Branch `#amd64-preview` installierte Instanz hat dagegen den Slug `dfa6ce54_ring_mqtt_test` und eigene Daten.
+Die experimentelle App `2026.12.6` startet manuell. Mit dem Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` behält sie den vollständigen Slug `0d33c41d_ring_mqtt_test`. Eine bereits über den Vorschau-Branch `#amd64-preview` installierte Instanz hat dagegen den Slug `dfa6ce54_ring_mqtt_test` und eigene Daten.
 
 Diese Version deklariert nur AMD64. Die bisherige App deklarierte auch AArch64, armhf und armv7. Gespeicherte Einstellungen von Installationen mit unveränderter Repository-URL bleiben beim Update relevant; siehe [Update-Hinweise](../ring-mqtt/DOCS.md#update-von-2026121).
 

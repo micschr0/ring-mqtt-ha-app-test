@@ -31,6 +31,10 @@ function request(path) {
 let failure = 'invalid MQTT options'
 try {
     const options = JSON.parse(await readFile('/data/options.json', 'utf8'))
+    if (options.debug !== undefined && typeof options.debug !== 'boolean') {
+        failure = 'debug must be a boolean'
+        throw new Error()
+    }
     const mqtt = new URL(options.mqtt_url)
     const plaintext = mqtt.protocol === 'mqtt:'
     const auto = mqtt.username === 'auto_username' || mqtt.password === 'auto_password'
@@ -72,6 +76,27 @@ try {
     process.env.ADDONHOSTNAME = hostname()
     process.env.RUNMODE = 'addon'
     process.env.DEBUG = ''
+    if (options.debug === true) {
+        failure = 'debug logging could not be initialized'
+        const { default: debug } = await import('debug')
+        // This namespace also logs raw errors and payloads. Emit only these exact status messages.
+        const messages = new Set([
+            'Detected runmode: addon',
+            'Attempting connection to MQTT broker...',
+            'Connection to MQTT broker lost. Attempting to reconnect...',
+            'Attempting to reconnect to MQTT broker...',
+            'Unable to connect to MQTT broker',
+            'Successfully started the ring-mqtt web UI'
+        ])
+        debug.formatArgs = () => {}
+        debug.log = function (...args) {
+            if (this.namespace === 'ring-mqtt' && args.length === 1 && messages.has(args[0])) {
+                process.stdout.write(`ring-mqtt ${args[0]}\n`)
+            }
+        }
+        debug.enable('ring-mqtt')
+        process.env.DEBUG = ''
+    }
 } catch {
     console.error(`Ring-MQTT startup blocked: ${failure}.`)
     process.exit(1)

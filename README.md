@@ -1,6 +1,6 @@
 # Ring-MQTT für Home Assistant
 
-Experimentelle Home-Assistant-App `2026.12.5` für **AMD64** und einen stabilen Supervisor ab `2026.12.0`. In Home Assistant `https://github.com/micschr0/ring-mqtt-ha-app-test` als App-Repository hinzufügen und **Ring-MQTT (AMD64-Vorschau)** installieren. Der [App-Guide](ring-mqtt/DOCS.md) beschreibt den Erststart und den Test mit Klingel, Livebild und Aufnahme.
+Experimentelle Home-Assistant-App `2026.12.6` für **AMD64** und einen stabilen Supervisor ab `2026.12.0`. In Home Assistant `https://github.com/micschr0/ring-mqtt-ha-app-test` als App-Repository hinzufügen und **Ring-MQTT (AMD64-Vorschau)** installieren. Der [App-Guide](ring-mqtt/DOCS.md) beschreibt den Erststart und den Test mit Klingel, Livebild und Aufnahme.
 
 ## Quelle und Build
 
@@ -10,7 +10,7 @@ Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, gehärtetes go2rtc und 
 
 ## Vor einem Update von `2026.12.1`
 
-Die Repository-URL und der App-Slug bleiben gleich. Home Assistant bietet `2026.12.5` für bestehende AMD64-Installationen als Update an; der Upgrade-Pfad ist noch ungeprüft. Beim Wechsel von `2026.12.1` gelten die [Hinweise zu Kompatibilität, MQTT und Backup](ring-mqtt/DOCS.md#update-von-2026121). Für `aarch64`, `armhf` und `armv7` wird diese Version nicht angeboten.
+Die Repository-URL und der App-Slug bleiben gleich. Der Upgrade-Pfad für bestehende AMD64-Installationen ist noch ungeprüft. Beim Wechsel von `2026.12.1` gelten die [Hinweise zu Kompatibilität, MQTT und Backup](ring-mqtt/DOCS.md#update-von-2026121). Für `aarch64`, `armhf` und `armv7` wird diese Version nicht angeboten.
 
 Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und den Prüfstand.
 

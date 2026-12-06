@@ -66,7 +66,7 @@ RUN apk add --no-cache bash=5.3.9-r2 ffmpeg=9.1-r0 ffmpeg-libs=9.1-r0 \
             echo "Missing FFmpeg encoder: $encoder" >&2; exit 1; \
         fi; \
     done
-ARG BUILD_VERSION=2026.12.5
+ARG BUILD_VERSION=2026.12.6
 LABEL io.hass.type="addon" \
       io.hass.name="Ring-MQTT (AMD64-Vorschau)" \
       io.hass.version="${BUILD_VERSION}" \
