@@ -1,6 +1,6 @@
 name: Ring-MQTT (AMD64-Vorschau)
 description: Connect Ring devices to Home Assistant over MQTT.
-version: "2026.12.6"
+version: "2026.12.7"
 slug: ring_mqtt_test
 url: https://github.com/micschr0/ring-mqtt-ha-app-test
 arch: [amd64]

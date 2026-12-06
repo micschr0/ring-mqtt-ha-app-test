@@ -3,7 +3,7 @@ FROM docker.io/library/node:24.23.0-alpine3.25@sha256:c20202e30389495313c0525dea
 WORKDIR /opt/ring-mqtt
 RUN --mount=type=bind,from=docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34,source=/usr/local/go,target=/usr/local/go \
     set -eu; \
-    revision=ef14c454c157f4148ad3bbf85319fc15414ea79a; \
+    revision=f37a6b0a9e6d53f8119722ea1360bc9e8be10162; \
     apk add --no-cache --virtual .build-deps git=2.56.1-r0; \
     build=$(mktemp -d); \
     archive="$build/fork-source.tar"; \
@@ -11,7 +11,7 @@ RUN --mount=type=bind,from=docker.io/library/golang:1.27.4-bookworm@sha256:ce59b
     git -C "$build/fork" fetch --depth=1 https://github.com/micschr0/ring-mqtt.git "$revision"; \
     test "$(git -C "$build/fork" rev-parse FETCH_HEAD)" = "$revision"; \
     git -C "$build/fork" -c tar.umask=0002 archive --format=tar FETCH_HEAD > "$archive"; \
-    printf '%s  %s\n' 2b0d3c881aae2fc219a051d0ec48c2201428bd1180fd7f173d7bd49582b3bf9f "$archive" | sha256sum -c -; \
+    printf '%s  %s\n' 574333cec9e70e6fdc288843ef6a2e6f5e5def9726b9d6d8775fc6d11bb8d024 "$archive" | sha256sum -c -; \
     test "$(git get-tar-commit-id < "$archive")" = "$revision"; \
     src="$build/src"; \
     mkdir "$src"; \
@@ -66,7 +66,7 @@ RUN apk add --no-cache bash=5.3.9-r2 ffmpeg=9.1-r0 ffmpeg-libs=9.1-r0 \
             echo "Missing FFmpeg encoder: $encoder" >&2; exit 1; \
         fi; \
     done
-ARG BUILD_VERSION=2026.12.6
+ARG BUILD_VERSION=2026.12.7
 LABEL io.hass.type="addon" \
       io.hass.name="Ring-MQTT (AMD64-Vorschau)" \
       io.hass.version="${BUILD_VERSION}" \

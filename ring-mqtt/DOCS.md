@@ -1,4 +1,4 @@
-# Ring-MQTT 2026.12.6 – AMD64-Vorschau
+# Ring-MQTT 2026.12.7 – AMD64-Vorschau
 
 Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein vollständiger isolierter AMD64-Image-Build, ein Start aus diesem Image und die Abnahme auf HA OS stehen aus.
 
@@ -38,12 +38,16 @@ MQTT-Entitäten können reale Gerätebefehle senden. Vor dem Test auf passende A
 ## Kamera und Aufnahmen
 
 1. `enable_cameras` einschalten, eigene alphanumerische `livestream_user` und `livestream_pass` setzen und die App neu starten. RTSP ist ohne vollständiges Zugangsdatenpaar oder ohne den gehärteten go2rtc-Build nur im App-Container erreichbar. Die Hostfreigabe `8554/tcp` leer lassen. Den Klingeltaster drücken und die Änderung am MQTT-Klingelsensor prüfen.
-2. Die entdeckte Snapshot-Kamera liefert Standbilder. Für ein Livebild ist der vorgesehene Leser **HA Core** mit der zusätzlich eingerichteten [Generischen Kamera](https://www.home-assistant.io/integrations/generic/) und geladener `stream`-Integration. Das ist eine eigene Änderung der HA-Konfiguration. `stream_Source` aus den Attributen des Info-Sensors verwenden (`rtsp://<user>:<pass>@<app-host>:8554/<deviceId>_live`), das Standbildfeld leer lassen und **RTSP/TCP** wählen. Den in `stream_Source` angegebenen internen Hostnamen verwenden; Auflösung und bewegte Vorschau auf dem Zielhost prüfen.
+2. Die entdeckte Snapshot-Kamera liefert Standbilder. Für ein Livebild in **HA Core** die [Generische Kamera](https://www.home-assistant.io/integrations/generic/) mit geladener `stream`-Integration einrichten. Als Stream-Quelle `stream_Source` aus den Attributen des Info-Sensors verwenden (`rtsp://<app-host>:8554/<deviceId>_live`). `livestream_user` und `livestream_pass` in die separaten Felder für Benutzername und Passwort eintragen. Das Standbildfeld leer lassen und **RTSP/TCP** wählen. Die bewegte Vorschau prüfen.
 3. Für eine vorhandene Ring-Aufnahme zuerst im Ereignis-Selektor z. B. `Ding 1` wählen. Dann für eine zweite Streamquelle das letzte `_live` durch `_event` ersetzen und die Vorschau öffnen. Für den ersten Versuch keine Option mit `Transcoded` wählen: Sie kann einen zusätzlichen Ring-Auftrag auslösen. Ist der Clip nicht verfügbar, in Ring nachsehen, ob das Konto die Aufnahme abspielen darf, und ein verfügbares Ereignis wählen.
 
 In lokalen Tests des gepinnten Forks lieferten Live- und Aufnahmerouten mit synthetischen Medien Video und Audio. Ein echter Ring-Stream, Aufnahmen aus dem Konto und die Generische Kamera auf HA OS bleiben ungeprüft.
 
-**Vertrauensgrenze:** Mit dem gehärteten go2rtc dürfen authentifizierte Netzwerkleser wiedergeben; Publizieren ist auf Loopback beschränkt. RTSP bleibt unverschlüsselt. MQTT überträgt Snapshots, RTSP-Zugangsdaten in `stream_Source` und gegebenenfalls temporäre Aufnahme-URLs. Nur in einem vertrauenswürdigen Netz und mit vertrauenswürdigen Broker- und RTSP-Teilnehmern testen; keine Gäste, MQTT-Weiterleitung oder Host-Portfreigabe. HA-Attribute, Verlauf und Backups können sensible Daten enthalten.
+**Bestehende Kameras:** In den Optionen jeder Generischen Kamera für Livebild oder Aufnahme eine bisherige URL mit Zugangsdaten durch die Adresse ohne Zugangsdaten ersetzen. Auch URL-Vorlagen, die `stream_Source` lesen, brauchen die separaten Anmeldefelder. Bisher über MQTT veröffentlichte RTSP-Zugangsdaten in der App ändern, die App neu starten und die neuen Daten in den Kameras hinterlegen. Ein Update entfernt keine Kopien aus Verlauf, Backups oder anderen MQTT-Clients.
+
+`2026.12.6` hat Kamera-Infos ohne Retain veröffentlicht. Nur falls ein früher genutzter Build solche Nachrichten im Broker gespeichert hat: den alten Build stoppen, auf jedes betroffene Kamera-Topic `…/info/state` einmal eine leere MQTT-Nachricht mit Retain senden und danach die aktualisierte App starten.
+
+**Vertrauensgrenze:** Mit dem gehärteten go2rtc dürfen authentifizierte Netzwerkleser wiedergeben; Publizieren ist auf Loopback beschränkt. RTSP bleibt unverschlüsselt. MQTT überträgt Snapshots, die RTSP-Adresse und gegebenenfalls temporäre Aufnahme-URLs. Nur in einem vertrauenswürdigen Netz und mit vertrauenswürdigen Broker- und RTSP-Teilnehmern testen; keine Gäste, MQTT-Weiterleitung oder Host-Portfreigabe. HA-Attribute, Verlauf und Backups können sensible Daten enthalten.
 
 **Offener SDK-Befund:** `ring-client-api@14.3.0` bringt über Werift `0.22.4` die Abhängigkeit `ip@2.0.1` mit ([High: GHSA-2p57-rm9w-gvfp](https://github.com/advisories/GHSA-2p57-rm9w-gvfp)). Im geprüften Werift-Pfad wurde kein Aufruf der betroffenen Funktion `isPublic` gefunden. Der Befund bleibt für den Dauerbetrieb offen.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.7 – RTSP-Adresse ohne Zugangsdaten
+
+- MQTT veröffentlicht in `stream_Source` nur noch die RTSP-Adresse. Die RTSP-Anmeldung bleibt erforderlich. Für bestehende Live- und Aufnahmekameras siehe [Kamera und Aufnahmen](ring-mqtt/DOCS.md#kamera-und-aufnahmen).
+
 ## 2026.12.6 – Optionale Diagnosemeldungen
 
 - `debug` schaltet ausgewählte Start- und MQTT-Statusmeldungen im App-Protokoll ein. Standardmäßig bleibt die Diagnose aus.
