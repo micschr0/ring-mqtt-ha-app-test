@@ -1,19 +1,38 @@
-# Ring-MQTT – App-Optionen
+# Ring-MQTT 2026.12.4 – AMD64-Vorschau
 
-Für gerätebezogene Einstellungen siehe [Ring-MQTT-Wiki](https://github.com/tsightler/ring-mqtt/wiki). Anmeldung und Token-Erneuerung erfolgen im Ingress der App.
+Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein vollständiger isolierter AMD64-Image-Build, ein Start aus diesem Image und die Abnahme auf HA OS stehen aus.
 
-| Einstellung | Standard und Wirkung |
-|---|---|
-| `mqtt_url` | `mqtt://auto_username:auto_password@auto_hostname`: automatische Mosquitto-/MQTT-Erkennung durch Supervisor. Externe Broker über `mqtts://[benutzer[:passwort]@]host[:port]` konfigurieren; Sonderzeichen in Zugangsdaten percent-kodieren. |
-| `mqtt_options` | Leer. [MQTT-Optionen](https://github.com/tsightler/ring-mqtt/wiki/MQTT-Advanced-Options), unter anderem `ca`, `cert`, `key`, `pfx` aus `/ssl` (nur lesbar). TLS-Dateifehler verhindern den Verbindungsstart. |
-| `allow_insecure_mqtt` | `false`. Klartext zu einem anderen Host als `core-mosquitto` oder deaktivierte TLS-Zertifikatsprüfung erfordern ein bewusstes Opt-in im isolierten Netz. |
-| `livestream_user`, `livestream_pass` | Beide leer: dauerhaftes zufälliges App-RTSP-Passwort. Sonst beide Werte angeben. Für externe Clients beide selbst setzen und den RTSP-Port nur im geschützten LAN/VPN veröffentlichen. |
-| `disarm_code` | Leer. Für den HA-Alarm-Control-Panel-Code bei Bedarf setzen. |
-| `enable_cameras` | `true`: Stream-/Snapshot- und unterstützte Chime-Funktionen. |
-| `enable_modes`, `enable_panic` | Beide `false`; bei Bedarf bewusst aktivieren. |
-| `branch` | `addon`, `builtin` und `latest` starten den gepinnten `5.9.3`-Build. `dev` startet den getrennten, ebenfalls gepinnten `ringstream`-Payload. Beide werden beim Image-Build erstellt. |
-| `legacy_ingress_password` | Auf älteren Stable-Supervisor-Ständen (z. B. `2025.12.2`) bleibt die Web-Verwaltung ohne eigenes zufälliges App-Kennwort geschlossen. Für den Zugang ein Kennwort mit mindestens 24 Zeichen setzen und bei der Ingress-Abfrage `app-admin` verwenden. Ab `2026.12` gilt die vom Supervisor bestätigte Admin-Gruppe. |
-| `debug` | Leer. Nur für gezielte Diagnose vorübergehend setzen, siehe [Protokolle](GET-LOGS.md). |
-| `location_ids` | Leer: alle für das Ring-Konto verfügbaren Standorte; sonst Liste der zu integrierenden Standort-IDs. |
+## Erstinstallation
 
-Die Haupt-App läuft standardmäßig ohne RTSP-Host-Port. HA oder go2rtc im Home-Assistant-Netz verwenden den Hostnamen der aktuellen App und RTSP-Zugangsdaten. Die Discovery-Informationen sind daher sensibel und gehören in einen zugriffsbeschränkten MQTT-Broker. [Migration und Betriebsabläufe](../docs/MIGRATION.md).
+1. Im App-Store unter **⋮ → Repositories** `https://github.com/micschr0/ring-mqtt-ha-app-test#amd64-preview` hinzufügen.
+2. **Ring-MQTT (AMD64-Vorschau)** auswählen und **Installieren** anklicken. Supervisor baut vor Ort und benötigt Zugriff auf den öffentlichen Fork sowie Docker Hub, Alpine, npm und den Go-Modulproxy. Der Vorschau-Branch hat einen eigenen Store-Eintrag und eigene App-Daten.
+3. Die [MQTT-Voraussetzungen](#mqtt) erfüllen, frisch starten und die Weboberfläche über einen **HA-Administrator** öffnen. Der Starter prüft `/info` über den App-Socket und bricht bei fehlendem Socket oder einem zu alten, unbekannten oder vorläufigen Supervisor-Stand ab. Bei **HTTP 403 schon beim Öffnen** HA-Rolle und Ingress prüfen: Der Fork verlangt neben Supervisor-Quelladresse und Benutzer-ID den vom Supervisor gesetzten Gruppenheader `X-Remote-User-Groups` mit `system-admin`. Ingress-Schutz nicht umgehen und Port `55123` nicht freigeben.
+4. Ring-Anmeldung und 2FA nur selbst im Admin-Ingress durchführen. Der Fork meldet Erfolg erst nach Profilprüfung und Speichern des Refresh-Tokens. Bei einem Speicherfehler den freien Platz und die Schreibbarkeit der App-Daten prüfen. Nach einem regulären App-Neustart muss sich die App ohne erneute Anmeldung verbinden.
+
+**Vor einem echten Login:** Nach dem Verbindungsaufbau ruft die App `getLocations()` auf. Das SDK registriert Push, sendet ein Geräte-`PATCH` für das Push-Token und abonniert Klingel- und Bewegungsereignisse per `POST`. Das gehört zum normalen Ablauf, auch bei `enable_cameras: false`. `location_ids` ist ein Filter für die App, keine Schreibsperre. Der Host braucht funktionierende DNS- und ausgehende Verbindungen zu Ring sowie für Push; der SDK-Hinweis nennt `mtalk.google.com` über TCP `5228`. Der Refresh-Token liegt in privaten App-Daten und darf nicht in geteilte Backups oder Diagnosen gelangen.
+
+## MQTT
+
+Für diese Erstinstallation genügt der vorhandene vertrauenswürdige **Mosquitto-Broker**. Die Mosquitto-App muss laufen und `core-mosquitto:1883` als MQTT-Dienst beim Supervisor registrieren. Die voreingestellte `mqtt_url` bezieht Benutzername und Passwort vom Supervisor; die Platzhalter stehenlassen, wenn dieser Weg genutzt wird. Die [MQTT-Integration von Home Assistant](https://www.home-assistant.io/integrations/mqtt/) muss mit **demselben Broker** verbunden sein und Discovery für `homeassistant` aktiviert haben. Bei fehlenden Entitäten zuerst Ring-Verbindung, Broker und Discovery prüfen.
+
+Klartext ist nur als direkte Verbindung zum vom Supervisor gemeldeten Dienst `core-mosquitto:1883` zulässig, auch bei manuell eingetragenen MQTT-Daten. Ein weggelassener Port bedeutet `1883`. SOCKS, Unix-Socket- und WebSocket-Umleitungen gehören nicht zu dieser Ausnahme; `MQTTJS_SOCKS_PROXY` ist für die App nicht zulässig.
+
+Für einen externen Broker `mqtts://` mit dessen Anmeldedaten statt Supervisor-Platzhaltern verwenden. `mqtt:need` bleibt im Manifest; die HA-MQTT-Integration muss auch dann denselben Broker nutzen. Eigene CA und Client-Zertifikate bleiben über `mqtt_options` möglich. Zertifikatsprüfung aktiv lassen. `/ssl` ist nur lesbar eingebunden, seine Inhalte sind für die App aber lesbar.
+
+MQTT-Entitäten können reale Gerätebefehle senden. Vor dem Test auf passende Automationen und gespeicherte MQTT-Kommandos achten. Modi und Panik ausgeschaltet lassen und für diese Prüfung keine Alarm-, Schloss- oder Sirenenbefehle auslösen.
+
+## Kamera und Aufnahmen
+
+1. `enable_cameras` einschalten, eigene alphanumerische `livestream_user` und `livestream_pass` setzen und die App neu starten. RTSP ist ohne vollständiges Zugangsdatenpaar oder ohne den gehärteten go2rtc-Build nur im App-Container erreichbar. Die Hostfreigabe `8554/tcp` leer lassen. Den Klingeltaster drücken und die Änderung am MQTT-Klingelsensor prüfen.
+2. Die entdeckte Snapshot-Kamera liefert Standbilder. Für ein Livebild ist der vorgesehene Leser **HA Core** mit der zusätzlich eingerichteten [Generischen Kamera](https://www.home-assistant.io/integrations/generic/) und geladener `stream`-Integration. Das ist eine eigene Änderung der HA-Konfiguration. `stream_Source` aus den Attributen des Info-Sensors verwenden (`rtsp://<user>:<pass>@<app-host>:8554/<deviceId>_live`), das Standbildfeld leer lassen und **RTSP/TCP** wählen. Den in `stream_Source` angegebenen internen Hostnamen verwenden; Auflösung und bewegte Vorschau auf dem Zielhost prüfen.
+3. Für eine vorhandene Ring-Aufnahme zuerst im Ereignis-Selektor z. B. `Ding 1` wählen. Dann für eine zweite Streamquelle das letzte `_live` durch `_event` ersetzen und die Vorschau öffnen. Für den ersten Versuch keine Option mit `Transcoded` wählen: Sie kann einen zusätzlichen Ring-Auftrag auslösen. Ist der Clip nicht verfügbar, in Ring nachsehen, ob das Konto die Aufnahme abspielen darf, und ein verfügbares Ereignis wählen.
+
+Beim Vorgängerkandidaten lieferten Live- und Aufnahmerouten mit synthetischen Medien über den lokalen Stream-Pfad Video und Audio. Ein echter Ring-Stream, Aufnahmen aus dem Konto und die Generische Kamera auf HA OS bleiben ungeprüft.
+
+**Vertrauensgrenze:** Mit dem gehärteten go2rtc dürfen authentifizierte Netzwerkleser wiedergeben; Publizieren ist auf Loopback beschränkt. RTSP bleibt unverschlüsselt. MQTT überträgt Snapshots, RTSP-Zugangsdaten in `stream_Source` und gegebenenfalls temporäre Aufnahme-URLs. Nur in einem vertrauenswürdigen Netz und mit vertrauenswürdigen Broker- und RTSP-Teilnehmern testen; keine Gäste, MQTT-Weiterleitung oder Host-Portfreigabe. HA-Attribute, Verlauf und Backups können sensible Daten enthalten.
+
+**Offener SDK-Befund:** `ring-client-api@14.3.0` bringt über Werift `0.22.4` die Abhängigkeit `ip@2.0.1` mit ([High: GHSA-2p57-rm9w-gvfp](https://github.com/advisories/GHSA-2p57-rm9w-gvfp)). Im geprüften Werift-Pfad wurde kein Aufruf der betroffenen Funktion `isPublic` gefunden. Der Befund bleibt für den Dauerbetrieb offen.
+
+## Rückweg
+
+Bei unerwartetem Verhalten zuerst die Vorschau-App stoppen. Nur die für den Test angelegten Kamera-Integrationen und Zugänge zurücknehmen; den gemeinsam genutzten MQTT-Broker und seine Topics nicht pauschal löschen. Nach einem echten Login kann der Kontoinhaber die Testsitzung bei Ring widerrufen. Vor Änderungen ein verschlüsseltes Backup von HA-Konfiguration und relevanten App-Daten außerhalb des Hosts sichern. Die Vorschau migriert keine vorhandene App; ein wiederhergestelltes Ring-Token kann bereits abgelaufen oder rotiert sein.
