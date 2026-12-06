@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.5 – Einstufiger AMD64-Build
+
+- Ein Docker-Build-Schritt für den App- und go2rtc-Quellcode in einer einzigen Image-Stufe. Der Build ist auf den Fork-Stand `ef14c45` fest gepinnt und prüft das Quellarchiv und den RTSP-Härtungsmarker.
+- App-Identität, Optionen und Laufzeitabhängigkeiten bleiben unverändert.
+
 ## 2026.12.4 – AMD64-Quellteststand
 
 - Eine App mit unverändertem Slug; Supervisor ab `2026.12.0` baut den fest gepinnten Ring-MQTT-Fork.

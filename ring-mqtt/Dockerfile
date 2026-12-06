@@ -1,48 +1,45 @@
-FROM docker.io/library/node:24.23.0-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS node
+FROM docker.io/library/node:24.23.0-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 
-FROM node AS source
-WORKDIR /src
-RUN set -eu; \
-    revision=3dc47ee884a18a926f2ecbc06eec8b86fecc8ec9; \
-    apk add --no-cache git=2.56.1-r0; \
-    archive=/tmp/fork-source.tar; \
-    git init -q /tmp/fork; \
-    git -C /tmp/fork fetch --depth=1 https://github.com/micschr0/ring-mqtt.git "$revision"; \
-    test "$(git -C /tmp/fork rev-parse FETCH_HEAD)" = "$revision"; \
-    git -C /tmp/fork -c tar.umask=0002 archive --format=tar FETCH_HEAD > "$archive"; \
-    printf '%s  %s\n' 2aaae36f9b8e22e91d89721e33a63fb16369142a1da27d7a99247dd894293d4b "$archive" | sha256sum -c -; \
+WORKDIR /opt/ring-mqtt
+RUN --mount=type=bind,from=docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34,source=/usr/local/go,target=/usr/local/go \
+    set -eu; \
+    revision=ef14c454c157f4148ad3bbf85319fc15414ea79a; \
+    apk add --no-cache --virtual .build-deps git=2.56.1-r0; \
+    build=$(mktemp -d); \
+    archive="$build/fork-source.tar"; \
+    git init -q "$build/fork"; \
+    git -C "$build/fork" fetch --depth=1 https://github.com/micschr0/ring-mqtt.git "$revision"; \
+    test "$(git -C "$build/fork" rev-parse FETCH_HEAD)" = "$revision"; \
+    git -C "$build/fork" -c tar.umask=0002 archive --format=tar FETCH_HEAD > "$archive"; \
+    printf '%s  %s\n' 2b0d3c881aae2fc219a051d0ec48c2201428bd1180fd7f173d7bd49582b3bf9f "$archive" | sha256sum -c -; \
     test "$(git get-tar-commit-id < "$archive")" = "$revision"; \
-    tar -xf "$archive"; \
-    rm -rf /tmp/fork "$archive"; \
-    printf '%s\n' "$revision" > /fork-revision
-
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS media
-WORKDIR /build
-COPY --from=source /src/scripts/build-go2rtc.sh /src/scripts/go2rtc-main.go /src/scripts/go2rtc-rtsp.patch ./
-ARG TARGETARCH
-RUN set -eu; \
-    mkdir -p /out/licenses/toolchain; \
-    GOOS=linux GOARCH="$TARGETARCH" sh ./build-go2rtc.sh /out/go2rtc; \
-    printf '%s  %s\n' b0dcf4855af5a72b4dfbd9117c207b330f4cc35658576a0b5351d6e2becac546 /out/go2rtc.LICENSE | sha256sum -c -; \
-    cp /out/go2rtc.LICENSE /out/licenses/LICENSE; \
+    src="$build/src"; \
+    mkdir "$src"; \
+    tar -xf "$archive" -C "$src"; \
+    printf '%s\n' "$revision" > fork-revision; \
+    export PATH="/usr/local/go/bin:$PATH" GOPATH="$build/go" GOCACHE="$build/go-cache" npm_config_cache="$build/npm-cache"; \
+    licenses=/usr/share/licenses/go2rtc; \
+    mkdir -p "$licenses/toolchain"; \
+    sh "$src/scripts/build-go2rtc.sh" "$build/go2rtc"; \
+    go2rtc_version=$("$build/go2rtc" -version); \
+    printf '%s\n' "$go2rtc_version" | grep -Fx 'Ring-MQTT RTSP publisher: loopback only'; \
+    printf '%s  %s\n' b0dcf4855af5a72b4dfbd9117c207b330f4cc35658576a0b5351d6e2becac546 "$build/go2rtc.LICENSE" | sha256sum -c -; \
+    mv "$build/go2rtc" /usr/local/bin/go2rtc; \
+    mv "$build/go2rtc.LICENSE" "$licenses/LICENSE"; \
     goroot=$(go env GOROOT); \
-    cp "$goroot/LICENSE" "$goroot/PATENTS" /out/licenses/toolchain/; \
-    go version -m /out/go2rtc > /tmp/buildinfo; \
-    awk '$1 == "dep" {print $2 "@" $3}' /tmp/buildinfo > /tmp/modules; \
+    cp "$goroot/LICENSE" "$goroot/PATENTS" "$licenses/toolchain/"; \
+    go version -m /usr/local/bin/go2rtc > "$build/buildinfo"; \
+    awk '$1 == "dep" {print $2 "@" $3}' "$build/buildinfo" > "$build/modules"; \
     cache=$(go env GOMODCACHE); \
     while IFS= read -r module; do \
-        mkdir -p "/out/licenses/$module"; \
+        mkdir -p "$licenses/$module"; \
         find "$cache/$module" -maxdepth 1 -type f \
             \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -name PATENTS \) \
-            -exec cp {} "/out/licenses/$module/" +; \
-        test -n "$(ls -A "/out/licenses/$module")"; \
-    done < /tmp/modules
-
-FROM node AS application
-WORKDIR /opt/ring-mqtt
-COPY --from=source /src/package.json /src/package-lock.json ./
-COPY --from=source /src/vendor/ ./vendor/
-RUN node -e '\
+            -exec cp {} "$licenses/$module/" +; \
+        test -n "$(ls -A "$licenses/$module")"; \
+    done < "$build/modules"; \
+    cp -R "$src/package.json" "$src/package-lock.json" "$src/vendor" ./; \
+    node -e '\
     for (const [path, pkg] of Object.entries(require("./package-lock.json").packages)) { \
         if (pkg.dev) continue; \
         if (/^\d+\.\d+\.\d+-/.test(pkg.version ?? "")) { \
@@ -53,14 +50,14 @@ RUN node -e '\
             console.error("The fork must use system FFmpeg for video."); \
             process.exitCode = 1; \
         } \
-    }' \
-    && npm ci --omit=dev --ignore-scripts --no-audit --fund=false
-COPY --from=source /src/ring-mqtt.js /src/LICENSE /fork-revision ./
-COPY --from=source /src/lib/ ./lib/
-COPY --from=source /src/devices/ ./devices/
-COPY --from=source --chmod=755 /src/scripts/start-stream.sh /src/scripts/monitor-stream.sh ./scripts/
+    }'; \
+    npm ci --omit=dev --ignore-scripts --no-audit --fund=false; \
+    cp -R "$src/ring-mqtt.js" "$src/LICENSE" "$src/lib" "$src/devices" ./; \
+    mkdir scripts; \
+    install -m 755 "$src/scripts/start-stream.sh" "$src/scripts/monitor-stream.sh" scripts/; \
+    rm -rf "$build"; \
+    apk del .build-deps
 
-FROM node AS runtime
 RUN apk add --no-cache bash=5.3.9-r2 ffmpeg=9.1-r0 ffmpeg-libs=9.1-r0 \
     jq=1.8.2-r0 mosquitto-clients=2.1.4-r0 \
     && encoders=$(/usr/bin/ffmpeg -hide_banner -encoders) \
@@ -69,14 +66,10 @@ RUN apk add --no-cache bash=5.3.9-r2 ffmpeg=9.1-r0 ffmpeg-libs=9.1-r0 \
             echo "Missing FFmpeg encoder: $encoder" >&2; exit 1; \
         fi; \
     done
-COPY --from=media /out/go2rtc /usr/local/bin/go2rtc
-COPY --from=media /out/licenses/ /usr/share/licenses/go2rtc/
-ARG BUILD_VERSION=2026.12.4
+ARG BUILD_VERSION=2026.12.5
 LABEL io.hass.type="addon" \
       io.hass.name="Ring-MQTT (AMD64-Vorschau)" \
       io.hass.version="${BUILD_VERSION}" \
       org.opencontainers.image.source="https://github.com/micschr0/ring-mqtt-ha-app-test"
-WORKDIR /opt/ring-mqtt
-COPY --from=application /opt/ring-mqtt/ ./
 COPY supervisor.mjs ./
 ENTRYPOINT ["node", "supervisor.mjs"]

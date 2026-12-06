@@ -1,4 +1,4 @@
-# Ring-MQTT 2026.12.4 – AMD64-Vorschau
+# Ring-MQTT 2026.12.5 – AMD64-Vorschau
 
 Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein vollständiger isolierter AMD64-Image-Build, ein Start aus diesem Image und die Abnahme auf HA OS stehen aus.
 
@@ -35,7 +35,7 @@ MQTT-Entitäten können reale Gerätebefehle senden. Vor dem Test auf passende A
 2. Die entdeckte Snapshot-Kamera liefert Standbilder. Für ein Livebild ist der vorgesehene Leser **HA Core** mit der zusätzlich eingerichteten [Generischen Kamera](https://www.home-assistant.io/integrations/generic/) und geladener `stream`-Integration. Das ist eine eigene Änderung der HA-Konfiguration. `stream_Source` aus den Attributen des Info-Sensors verwenden (`rtsp://<user>:<pass>@<app-host>:8554/<deviceId>_live`), das Standbildfeld leer lassen und **RTSP/TCP** wählen. Den in `stream_Source` angegebenen internen Hostnamen verwenden; Auflösung und bewegte Vorschau auf dem Zielhost prüfen.
 3. Für eine vorhandene Ring-Aufnahme zuerst im Ereignis-Selektor z. B. `Ding 1` wählen. Dann für eine zweite Streamquelle das letzte `_live` durch `_event` ersetzen und die Vorschau öffnen. Für den ersten Versuch keine Option mit `Transcoded` wählen: Sie kann einen zusätzlichen Ring-Auftrag auslösen. Ist der Clip nicht verfügbar, in Ring nachsehen, ob das Konto die Aufnahme abspielen darf, und ein verfügbares Ereignis wählen.
 
-Beim Vorgängerkandidaten lieferten Live- und Aufnahmerouten mit synthetischen Medien über den lokalen Stream-Pfad Video und Audio. Ein echter Ring-Stream, Aufnahmen aus dem Konto und die Generische Kamera auf HA OS bleiben ungeprüft.
+In lokalen Tests des gepinnten Forks lieferten Live- und Aufnahmerouten mit synthetischen Medien Video und Audio. Ein echter Ring-Stream, Aufnahmen aus dem Konto und die Generische Kamera auf HA OS bleiben ungeprüft.
 
 **Vertrauensgrenze:** Mit dem gehärteten go2rtc dürfen authentifizierte Netzwerkleser wiedergeben; Publizieren ist auf Loopback beschränkt. RTSP bleibt unverschlüsselt. MQTT überträgt Snapshots, RTSP-Zugangsdaten in `stream_Source` und gegebenenfalls temporäre Aufnahme-URLs. Nur in einem vertrauenswürdigen Netz und mit vertrauenswürdigen Broker- und RTSP-Teilnehmern testen; keine Gäste, MQTT-Weiterleitung oder Host-Portfreigabe. HA-Attribute, Verlauf und Backups können sensible Daten enthalten.
 
