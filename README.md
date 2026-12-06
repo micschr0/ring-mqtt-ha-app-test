@@ -4,6 +4,8 @@ Ring-MQTT bindet Ring-Geräte über MQTT in Home Assistant ein und stellt unters
 
 **Stand `2026.12.1`: lokale Prüfung.** Es gibt keinen freigegebenen öffentlichen Kanal. Image-, Supervisor- und Gerätetests haben getrennte Abnahmestände; siehe [Testbericht](docs/TEST-REPORT.md).
 
+Dieses Repository basiert auf [Ring-MQTT Home Assistant](https://github.com/tsightler/ring-mqtt-ha-addon) und nutzt [Ring-MQTT](https://github.com/tsightler/ring-mqtt) von Tom Sightler sowie [go2rtc](https://github.com/AlexxIT/go2rtc) von Alexey Khit. Siehe [MIT-Lizenz](LICENSE) und [go2rtc-Lizenz](LICENSES/go2rtc-MIT.txt).
+
 ## Lokal testen
 
 Auf dem Rechner mit dem Checkout aus einem geprüften Commit ein Archiv des App-Ordners erstellen: `git archive --format=tar COMMIT ring-mqtt > ring-mqtt.tar`. `COMMIT` durch den geprüften SHA ersetzen. Das Archiv auf dem vorgesehenen HA-OS-Testsystem in die Freigabe `share` übertragen, z. B. über eine vorhandene Samba-Freigabe.
