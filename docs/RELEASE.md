@@ -21,3 +21,12 @@ Die Supervisor-Semantik ist an den offiziellen Quellen für `2026.12.0` nachvoll
 Der Dockerfile bindet den Fork-Commit und das daraus erzeugte Git-Archiv. go2rtc baut aus Upstream-Commit `e220416fd477324be6d4e85491b1b2903a8bf4ee` über das durch die Go-Prüfsummendatenbank gebundene Modul `v1.10.0` und den Patch aus dem Fork. Das Rezept prüft die MIT-Lizenz und kopiert sie mit den Go-Notices ins lokal von Supervisor gebaute Image.
 
 Für diese Version sind Store-Erkennung, Image-Build und Start auf dem AMD64-Zielsystem sowie Ring-Anmeldung, Klingelereignis, Livebild und eine vorhandene Aufnahme noch zu prüfen. Die [App-Anleitung](../ring-mqtt/DOCS.md) beschreibt den Ablauf. Ein Upgrade von `2026.12.1` wurde nicht geprüft.
+
+### Manueller Kurztest auf Home Assistant (AMD64)
+
+1. Die Zielversion aus dem Test-Repository installieren oder eine vorhandene Installation aktualisieren. Den getesteten Pfad und die installierte Version notieren.
+2. Die App mit `debug: false` starten und prüfen, dass sie läuft.
+3. Im Standardprotokoll bei ausgeschaltetem Debug mindestens eine Start- oder Statusmeldung der App bestätigen und auf Startfehler und Neustartschleifen prüfen. Ein leeres Protokoll gilt als fehlgeschlagene Prüfung.
+4. Das Livebild in der [Generischen Kamera](../ring-mqtt/DOCS.md#kamera-und-aufnahmen) öffnen und mindestens zehn Sekunden lang auf durchgehend bewegtes Bild prüfen.
+
+Fehlgeschlagene oder ausgelassene Schritte als **nicht in HA verifiziert** dokumentieren, bei Fehlern mit kurzer Ursache oder Beobachtung. Den tatsächlich geprüften Installationspfad angeben; eine Neuinstallation belegt kein Update und umgekehrt.
