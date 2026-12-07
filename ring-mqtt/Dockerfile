@@ -3,8 +3,8 @@ FROM docker.io/library/node:24.23.0-alpine3.25@sha256:c20202e30389495313c0525dea
 WORKDIR /opt/ring-mqtt
 RUN --mount=type=bind,from=docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34,source=/usr/local/go,target=/usr/local/go \
     set -eu; \
-    revision=17634f6eae5f105e32752bd552d240211cb0f863; \
-    archive_sha256=c72ebf760687ace46383c99470953676fd549daea4ae3cc47676d2cc565419cf; \
+    revision=960b199afd02e36aa1d8c4badbde92807a92fe54; \
+    archive_sha256=424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14; \
     apk add --no-cache --virtual .build-deps git=2.56.1-r0; \
     build=$(mktemp -d); \
     archive="$build/fork-source.tar"; \
