@@ -1,6 +1,6 @@
-# Ring-MQTT 2026.12.7 – AMD64-Vorschau
+# Ring-MQTT 2026.12.8 – AMD64-Kandidat
 
-Diese Anleitung beschreibt die lokale v6-Paketvorbereitung. Unter der öffentlichen Repository-URL bleibt `2026.12.7` bis zur Freigabe auf v5.
+Diese Anleitung beschreibt den unveröffentlichten v6-Kandidaten. Unter der öffentlichen Repository-URL bleibt `2026.12.7` bis zur Freigabe auf v5.
 
 Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein vollständiger isolierter AMD64-Image-Build, ein Start aus diesem Image und die Abnahme auf HA OS stehen aus.
 

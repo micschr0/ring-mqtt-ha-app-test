@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.8 – Ring-MQTT v6 (unveröffentlichter Kandidat)
+
+- Das AMD64-Quellpaket baut `ringstream` aus dem gepinnten Fork und nutzt weiterhin System-FFmpeg. Repository-URL, App-Slug und Konfigurationsschema bleiben gleich.
+- Die [Release-Dokumentation](docs/RELEASE.md) hält die offenen Nachweise für Build, Supervisor-Upgrade und Medien fest.
+
 ## 2026.12.7 – RTSP-Adresse ohne Zugangsdaten
 
 - MQTT veröffentlicht in `stream_Source` nur noch die RTSP-Adresse. Die RTSP-Anmeldung bleibt erforderlich. Für bestehende Live- und Aufnahmekameras siehe [Kamera und Aufnahmen](ring-mqtt/DOCS.md#kamera-und-aufnahmen).

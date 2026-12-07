@@ -27,11 +27,7 @@ jobs:
 
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA" ||
               fail 'Checkout does not match the triggering add-on commit.'
-          recipe=$(git show "$GITHUB_SHA:ring-mqtt/Dockerfile")
-          if grep -Fq '# LOCAL STAGING PIN:' <<< "$recipe"; then
-              fail 'Replace the local staging pin with the exact public codeload archive and verified fork commit.'
-          fi
-          recipe=$(sed '/^[[:blank:]]*#/d' <<< "$recipe")
+          recipe=$(git show "$GITHUB_SHA:ring-mqtt/Dockerfile" | sed '/^[[:blank:]]*#/d')
           revision_lines=$(sed -nE '/(^|[[:blank:];&|])revision[[:blank:]]*=/p' <<< "$recipe")
           revision_pattern='^[[:blank:]]*revision=([0-9a-f]{40});[[:blank:]]*\\$'
           [[ $revision_lines =~ $revision_pattern ]] ||

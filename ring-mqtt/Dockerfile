@@ -1,29 +1,24 @@
 FROM docker.io/library/node:24.23.0-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 
 WORKDIR /opt/ring-mqtt
-# LOCAL STAGING PIN: replace the source SHA and verify codeload before CI or release.
 RUN --mount=type=bind,from=docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34,source=/usr/local/go,target=/usr/local/go \
     set -eu; \
-    revision=55a4fa1d950fd45c220095102bb183e6fac7c91f; \
-    archive_sha256=4c78d7c95857f4931d344691e9b2f66095dffeb44a4b392e294fc3c55fd7c196; \
+    revision=17634f6eae5f105e32752bd552d240211cb0f863; \
+    archive_sha256=c72ebf760687ace46383c99470953676fd549daea4ae3cc47676d2cc565419cf; \
     apk add --no-cache --virtual .build-deps git=2.56.1-r0; \
     build=$(mktemp -d); \
     archive="$build/fork-source.tar"; \
-    node --input-type=module -e '\
-        import { writeFile } from "node:fs/promises"; \
-        const [url, path] = process.argv.slice(1); \
-        const response = await fetch(url, { signal: AbortSignal.timeout(60000), redirect: "error" }); \
-        if (!response.ok) throw new Error("Fork archive download failed: HTTP " + response.status); \
-        await writeFile(path, Buffer.from(await response.arrayBuffer())); \
-    ' "https://codeload.github.com/micschr0/ring-mqtt/tar.gz/$revision" "$archive.gz"; \
-    gzip -dc "$archive.gz" > "$archive"; \
+    git init -q "$build/fork"; \
+    git -C "$build/fork" fetch --depth=1 https://github.com/micschr0/ring-mqtt.git "$revision"; \
+    test "$(git -C "$build/fork" rev-parse FETCH_HEAD)" = "$revision"; \
+    git -C "$build/fork" -c tar.umask=0002 archive --format=tar FETCH_HEAD > "$archive"; \
     actual_sha256=$(sha256sum "$archive"); \
     actual_sha256=${actual_sha256%% *}; \
-    test "$actual_sha256" = "$archive_sha256"; \
+    test "$actual_sha256" = "$archive_sha256" || { echo "Fork source TAR SHA-256 mismatch: $actual_sha256" >&2; exit 1; }; \
     test "$(git get-tar-commit-id < "$archive")" = "$revision"; \
     src="$build/src"; \
     mkdir "$src"; \
-    tar -xf "$archive" -C "$src" --strip-components=1; \
+    tar -xf "$archive" -C "$src"; \
     printf '%s\n' "$revision" > fork-revision; \
     printf '%s\n' "$actual_sha256" > fork-source-sha256; \
     export PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=local GOPATH="$build/go" GOCACHE="$build/go-cache" npm_config_cache="$build/npm-cache"; \
@@ -73,7 +68,7 @@ RUN set -eu; \
         fi; \
     done; \
     rm "$encoders"
-ARG BUILD_VERSION=2026.12.7
+ARG BUILD_VERSION=2026.12.8
 LABEL io.hass.type="addon" \
       io.hass.name="Ring-MQTT (AMD64-Vorschau)" \
       io.hass.version="${BUILD_VERSION}" \

@@ -1,10 +1,10 @@
 # Ring-MQTT für Home Assistant
 
-Lokale v6-Paketvorbereitung für **AMD64** und Supervisor ab `2026.12.0`. Der Quell-Pin ist vorläufig, Paketversion und Stage bleiben bis zur Freigabe bei `2026.12.7` und `experimental`. Das öffentliche App-Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` liefert weiterhin die v5-Vorschau.
+Unveröffentlichter v6-Kandidat `2026.12.8` für **AMD64** und Supervisor ab `2026.12.0`. `stage: stable` gehört zum Kandidatenpaket; die Stable-Abnahme steht aus. Das öffentliche App-Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` liefert weiterhin die v5-Vorschau `2026.12.7`.
 
 ## Quelle und Build
 
-Supervisor baut beim Installieren aus dem Quellpaket. Der Dockerfile lädt das Archiv des gepinnten Commits aus [`micschr0/ring-mqtt`](https://github.com/micschr0/ring-mqtt) und prüft dessen eingebettete Commit-ID und SHA-256 vor dem Extrahieren. Anwendungscode und Lockdatei werden unverändert aus dem Fork übernommen. Welche Nachweise für den endgültigen Pin fehlen, steht in der [Release-Dokumentation](docs/RELEASE.md).
+Supervisor baut beim Installieren aus dem Quellpaket. Der Dockerfile holt den gepinnten Commit aus [`micschr0/ring-mqtt`](https://github.com/micschr0/ring-mqtt), erzeugt daraus ein Git-Tar und prüft die eingebettete Commit-ID und SHA-256 vor dem Extrahieren. Anwendungscode und Lockdatei werden unverändert aus dem Fork übernommen. Die [Release-Dokumentation](docs/RELEASE.md) hält fest, welche Nachweise noch ausstehen.
 
 Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, `ringstream` aus dem Fork und Alpines FFmpeg `9.1-r0` unter `/usr/bin/ffmpeg`. Go `1.27.4` baut den Helper; das Rezept übernimmt die Go- und Modul-Notices. Der Build verlangt die FFmpeg-Encoder `libx264`, `libopus` und `aac`.
 
