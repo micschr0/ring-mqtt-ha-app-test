@@ -1,0 +1,224 @@
+name: Verify the Ring-MQTT app on AMD64
+
+on:
+  push:
+    # A new workflow can run on a push before it is on the default branch.
+    branches: [verify/amd64]
+
+permissions:
+  contents: read
+
+jobs:
+  amd64:
+    if: github.repository == 'micschr0/ring-mqtt-ha-app-test' && github.event.repository.fork == false && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the source-only app
+        shell: bash
+        run: |
+          fail() {
+              printf '%s\n' "$*" >&2
+              exit 1
+          }
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" ||
+              fail 'Checkout does not match the triggering add-on commit.'
+          recipe=$(git show "$GITHUB_SHA:ring-mqtt/Dockerfile" | sed '/^[[:blank:]]*#/d')
+          revision_lines=$(sed -nE '/(^|[[:blank:];&|])revision[[:blank:]]*=/p' <<< "$recipe")
+          revision_pattern='^[[:blank:]]*revision=([0-9a-f]{40});[[:blank:]]*\\$'
+          [[ $revision_lines =~ $revision_pattern ]] ||
+              fail 'Expected exactly one revision=<40 lowercase hex digits>; \ declaration in committed ring-mqtt/Dockerfile.'
+          fork_revision=${BASH_REMATCH[1]}
+
+          grep -Eq '[[:blank:]"]/opt/ring-mqtt/ringstream/ringstream([[:blank:]";]|$)' <<< "$recipe" ||
+              fail 'The committed ring-mqtt/Dockerfile must package v6 ringstream at /opt/ring-mqtt/ringstream/ringstream; the v5 go2rtc recipe is not supported.'
+
+          checksum_lines=$(sed -nE '/(^|[[:blank:];&|])archive_sha256[[:blank:]]*=/p' <<< "$recipe")
+          checksum_pattern='^[[:blank:]]*archive_sha256=([0-9a-f]{64});[[:blank:]]*\\$'
+          [[ $checksum_lines =~ $checksum_pattern ]] ||
+              fail 'Expected exactly one archive_sha256=<64 lowercase hex digits>; \ declaration in committed ring-mqtt/Dockerfile.'
+          expected_sha256=${BASH_REMATCH[1]}
+
+          manifest=$(git show "$GITHUB_SHA:ring-mqtt/config.yaml")
+          version=$(sed -nE 's/^version: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' <<< "$manifest")
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected an explicit YYYY.M.N app version.'
+          grep -Fxq 'slug: ring_mqtt_test' <<< "$manifest" || fail 'The app slug changed.'
+          grep -Fxq 'arch: [amd64]' <<< "$manifest" || fail 'Expected an AMD64-only app.'
+          if grep -Eq "^['\"]?image['\"]?[[:blank:]]*:" <<< "$manifest" ||
+              git ls-tree --name-only "$GITHUB_SHA:ring-mqtt" |
+                  grep -Ex 'Dockerfile\.amd64|build\.(yaml|yml|json)' >/dev/null; then
+              fail 'Expected a source-only app that Supervisor builds using the committed Dockerfile.'
+          fi
+          grep -Fxq "ARG BUILD_VERSION=$version" <<< "$recipe" ||
+              fail 'The Dockerfile and app manifest versions differ.'
+
+          package_tree=$(git rev-parse "$GITHUB_SHA:ring-mqtt")
+          tag=ring-mqtt-app-smoke:"$GITHUB_SHA"
+          git archive --format=tar "$GITHUB_SHA:ring-mqtt" |
+              docker buildx build --platform linux/amd64 --load --pull --provenance=false \
+                  --build-arg "BUILD_VERSION=$version" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+                  --tag "$tag" -
+
+          image=$(docker image inspect --format '{{.Id}}' "$tag")
+          labels=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "io.hass.type"}} {{index .Config.Labels "io.hass.version"}} {{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+          test "$labels" = "linux/amd64 addon $version https://github.com/micschr0/ring-mqtt-ha-app-test $GITHUB_SHA" ||
+              fail "Unexpected add-on image identity: $labels"
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")" = '["node","supervisor.mjs"]' ||
+              fail 'Expected the bundled Node Supervisor launcher as the image entrypoint.'
+          printf 'Built %s: %s\n' "$image" "$labels"
+
+          scratch=$(mktemp -d)
+          container=
+          network=
+          supervisor=
+          cleanup() {
+              local status=$?
+              if [[ -n $container ]]; then
+                  if (( status != 0 )); then
+                      docker logs --tail 100 "$container" 2>&1 | sed 's/^/[app] /' >&2 || true
+                  fi
+                  docker rm -f "$container" >/dev/null || true
+              fi
+              if [[ -n $network ]]; then docker network rm "$network" >/dev/null || true; fi
+              if [[ -n $supervisor ]]; then
+                  kill "$supervisor" 2>/dev/null || true
+                  wait "$supervisor" 2>/dev/null || true
+              fi
+              rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
+
+          mkdir "$scratch/data" "$scratch/api"
+          cat > "$scratch/data/options.json" <<'JSON'
+          {"debug":false,"mqtt_url":"mqtt://auto_username:auto_password@core-mosquitto:1883","mqtt_options":"","enable_cameras":true}
+          JSON
+          cat > "$scratch/data/ring-state.json" <<'JSON'
+          {"ring_token":"","systemId":"smoke-amd64","devices":{},"discoveryTopics":{}}
+          JSON
+
+          python3 -u - "$scratch/api/supervisor.sock" > "$scratch/supervisor.log" <<'PY' &
+          import json
+          import sys
+          from http.server import BaseHTTPRequestHandler
+          from socketserver import UnixStreamServer
+
+
+          class Supervisor(BaseHTTPRequestHandler):
+              def log_message(self, *_):
+                  pass
+
+              def do_GET(self):
+                  fixture = {
+                      "/info": {"supervisor": "2026.12.0", "hostname": "synthetic-ha"},
+                      "/services/mqtt": {"host": "core-mosquitto", "port": 1883, "ssl": False,
+                                         "username": "synthetic-user", "password": "synthetic-password"},
+                  }
+                  if self.path not in fixture:
+                      self.send_error(404)
+                      return
+                  body = json.dumps({"result": "ok", "data": fixture[self.path]}).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+                  print(self.path)
+
+
+          with UnixStreamServer(sys.argv[1], Supervisor) as server:
+              server.serve_forever()
+          PY
+          supervisor=$!
+          for (( attempt=0; attempt<25; attempt++ )); do
+              if [[ -S $scratch/api/supervisor.sock ]]; then break; fi
+              kill -0 "$supervisor" || fail 'The synthetic Supervisor stopped.'
+              sleep 0.2
+          done
+          [[ -S $scratch/api/supervisor.sock ]] || fail 'The synthetic Supervisor socket did not start.'
+
+          # The private bridge gateway stands in for the HA ingress peer, without publishing any ports.
+          network=$(docker network create --internal --subnet 172.30.32.0/28 --gateway 172.30.32.2 ring-mqtt-smoke)
+          container=$(docker run --detach --init --pull never --network "$network" --ip 172.30.32.3 \
+              --security-opt no-new-privileges \
+              --mount "type=bind,src=$scratch/data,dst=/data" \
+              --mount "type=bind,src=$scratch/api,dst=/supervisor,readonly" \
+              --env SUPERVISOR_SOCKET=/supervisor/supervisor.sock "$image")
+
+          ready=false
+          for (( attempt=0; attempt<30; attempt++ )); do
+              test "$(docker inspect --format '{{.State.Running}}' "$container")" = true ||
+                  fail 'The app container stopped before readiness.'
+              if curl --noproxy '*' --interface 172.30.32.2 --max-time 2 --fail --silent \
+                  -H 'X-Remote-User-Id: 0123456789abcdef0123456789abcdef' \
+                  -H 'X-Remote-User-Groups: system-admin' http://172.30.32.3:55123/get-state |
+                  jq -e '.connected == false and .displayName == "ring-mqtt-addon-amd64"' >/dev/null; then
+                  ready=true
+                  break
+              fi
+              sleep 1
+          done
+          "$ready" || fail 'The app did not return its unauthenticated Ring state through synthetic HA ingress.'
+          grep -Fxq /info "$scratch/supervisor.log" ||
+              fail 'The bundled launcher did not query Supervisor /info.'
+          grep -Fxq /services/mqtt "$scratch/supervisor.log" ||
+              fail 'The bundled launcher did not query Supervisor /services/mqtt.'
+          test "$(docker exec "$container" cat fork-revision)" = "$fork_revision" ||
+              fail 'The running image does not identify the expected fork source.'
+          archive_sha256=$(docker exec "$container" cat fork-source-sha256)
+          test "$archive_sha256" = "$expected_sha256" ||
+              fail 'The archive checksum recorded by the running image differs from the committed pin.'
+          docker exec "$container" sh -ec '
+              ! command -v go2rtc >/dev/null &&
+              test ! -e scripts/start-stream.sh &&
+              test ! -e scripts/monitor-stream.sh
+          ' || fail 'Unexpected v5 media tooling in the image.'
+
+          # Ring discovery normally starts the helper. Exercise that same streamer module without a Ring account.
+          timeout 20s docker exec -i --env RUNMODE=addon "$container" node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { once } from 'node:events'
+          import { createConnection } from 'node:net'
+          import config from './lib/config.js'
+          import streamer from './lib/streamer.js'
+
+          await config.ready
+          try {
+              await streamer.init([])
+              const [control] = await once(streamer.wss, 'connection', { signal: AbortSignal.timeout(8000) })
+              const [hello] = await once(control, 'message', { signal: AbortSignal.timeout(3000) })
+              assert.equal(JSON.parse(hello.toString()).type, 'hello')
+
+              const rtsp = createConnection({ host: '127.0.0.1', port: 8554 })
+              rtsp.setTimeout(3000, () => rtsp.destroy(new Error('RTSP OPTIONS timed out')))
+              rtsp.setEncoding('ascii')
+              rtsp.write('OPTIONS rtsp://127.0.0.1:8554/ RTSP/1.0\r\nCSeq: 1\r\n\r\n')
+              try {
+                  let response = ''
+                  for await (const chunk of rtsp) {
+                      response += chunk
+                      if (response.includes('\r\n\r\n')) break
+                  }
+                  assert.match(response, /^RTSP\/1\.0 200 OK\r\n/)
+                  assert.match(response, /^CSeq: 1\r$/im)
+              } finally {
+                  rtsp.destroy()
+              }
+          } finally {
+              streamer.shutdown()
+          }
+          JS
+
+          encoders=$(timeout 10s docker exec "$container" /usr/bin/ffmpeg -hide_banner -encoders)
+          for encoder in libx264 libopus aac; do
+              awk -v encoder="$encoder" '$2 == encoder { found=1 } END { exit !found }' <<< "$encoders" ||
+                  fail "FFmpeg is missing the $encoder encoder."
+          done
+          test "$(docker inspect --format '{{.State.Running}}' "$container")" = true
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          printf 'AMD64 build and synthetic start passed.\nVersion=%s\nAdd-on commit=%s\nPackage tree=%s\nFork commit=%s\nSource tar SHA-256=%s\nImage ID=%s\nRun=%s\n' \
+              "$version" "$GITHUB_SHA" "$package_tree" "$fork_revision" "$archive_sha256" "$image" "$run_url" |
+              tee -a "$GITHUB_STEP_SUMMARY"
