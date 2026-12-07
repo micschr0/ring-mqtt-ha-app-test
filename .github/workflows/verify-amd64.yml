@@ -27,7 +27,11 @@ jobs:
 
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA" ||
               fail 'Checkout does not match the triggering add-on commit.'
-          recipe=$(git show "$GITHUB_SHA:ring-mqtt/Dockerfile" | sed '/^[[:blank:]]*#/d')
+          recipe=$(git show "$GITHUB_SHA:ring-mqtt/Dockerfile")
+          if grep -Fq '# LOCAL STAGING PIN:' <<< "$recipe"; then
+              fail 'Replace the local staging pin with the exact public codeload archive and verified fork commit.'
+          fi
+          recipe=$(sed '/^[[:blank:]]*#/d' <<< "$recipe")
           revision_lines=$(sed -nE '/(^|[[:blank:];&|])revision[[:blank:]]*=/p' <<< "$recipe")
           revision_pattern='^[[:blank:]]*revision=([0-9a-f]{40});[[:blank:]]*\\$'
           [[ $revision_lines =~ $revision_pattern ]] ||
@@ -148,13 +152,13 @@ jobs:
               --mount "type=bind,src=$scratch/api,dst=/supervisor,readonly" \
               --env SUPERVISOR_SOCKET=/supervisor/supervisor.sock "$image")
 
+          ingress=(curl --noproxy '*' --interface 172.30.32.2 --max-time 2 --silent)
+          admin=(-H 'X-Remote-User-Id: 0123456789abcdef0123456789abcdef' -H 'X-Remote-User-Groups: system-admin')
           ready=false
           for (( attempt=0; attempt<30; attempt++ )); do
               test "$(docker inspect --format '{{.State.Running}}' "$container")" = true ||
                   fail 'The app container stopped before readiness.'
-              if curl --noproxy '*' --interface 172.30.32.2 --max-time 2 --fail --silent \
-                  -H 'X-Remote-User-Id: 0123456789abcdef0123456789abcdef' \
-                  -H 'X-Remote-User-Groups: system-admin' http://172.30.32.3:55123/get-state |
+              if "${ingress[@]}" "${admin[@]}" --fail http://172.30.32.3:55123/get-state |
                   jq -e '.connected == false and .displayName == "ring-mqtt-addon-amd64"' >/dev/null; then
                   ready=true
                   break
@@ -162,10 +166,21 @@ jobs:
               sleep 1
           done
           "$ready" || fail 'The app did not return its unauthenticated Ring state through synthetic HA ingress.'
+          test "$("${ingress[@]}" --output /dev/null --write-out '%{http_code}' http://172.30.32.3:55123/get-state)" = 403 ||
+              fail 'The app did not reject ingress without a Supervisor identity.'
+          login_page=$("${ingress[@]}" "${admin[@]}" --fail http://172.30.32.3:55123/)
+          grep -Fq '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,' <<< "$login_page" ||
+              fail 'The admin login page does not include its embedded favicon.'
           grep -Fxq /info "$scratch/supervisor.log" ||
               fail 'The bundled launcher did not query Supervisor /info.'
           grep -Fxq /services/mqtt "$scratch/supervisor.log" ||
               fail 'The bundled launcher did not query Supervisor /services/mqtt.'
+          startup_log=$(docker logs --tail 100 "$container" 2>&1)
+          grep -Fxq 'Ring-MQTT launcher: Supervisor and MQTT options validated; starting the app.' <<< "$startup_log" ||
+              fail 'The app did not report launcher startup with debug off.'
+          if grep -Eq 'synthetic-user|synthetic-password' <<< "$startup_log"; then
+              fail 'The app logged synthetic MQTT credentials.'
+          fi
           test "$(docker exec "$container" cat fork-revision)" = "$fork_revision" ||
               fail 'The running image does not identify the expected fork source.'
           archive_sha256=$(docker exec "$container" cat fork-source-sha256)
@@ -209,6 +224,8 @@ jobs:
               }
           } finally {
               streamer.shutdown()
+              // Let the helper finish its blocking read on the control connection.
+              if (streamer.socket) streamer.socket.close()
           }
           JS
 

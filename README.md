@@ -1,12 +1,12 @@
 # Ring-MQTT für Home Assistant
 
-Experimentelle Home-Assistant-App `2026.12.7` für **AMD64** und einen stabilen Supervisor ab `2026.12.0`. In Home Assistant `https://github.com/micschr0/ring-mqtt-ha-app-test` als App-Repository hinzufügen und **Ring-MQTT (AMD64-Vorschau)** installieren. Der [App-Guide](ring-mqtt/DOCS.md) beschreibt den Erststart und den Test mit Klingel, Livebild und Aufnahme.
+Lokale v6-Paketvorbereitung für **AMD64** und Supervisor ab `2026.12.0`. Der Quell-Pin ist vorläufig, Paketversion und Stage bleiben bis zur Freigabe bei `2026.12.7` und `experimental`. Das öffentliche App-Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` liefert weiterhin die v5-Vorschau.
 
 ## Quelle und Build
 
-Supervisor baut beim Installieren lokal. Der einstufige Dockerfile lädt den fest gepinnten Fork-Commit `f37a6b0a9e6d53f8119722ea1360bc9e8be10162` aus [`micschr0/ring-mqtt`](https://github.com/micschr0/ring-mqtt) (Git-Tree `369aabd5e7b2a4d261668f918f88316da6bcbf18`) und prüft Commit-ID und Archiv-SHA-256 vor dem Entpacken. Anwendungscode und Lockdatei werden unverändert aus dem Fork übernommen.
+Supervisor baut beim Installieren aus dem Quellpaket. Der Dockerfile lädt das Archiv des gepinnten Commits aus [`micschr0/ring-mqtt`](https://github.com/micschr0/ring-mqtt) und prüft dessen eingebettete Commit-ID und SHA-256 vor dem Extrahieren. Anwendungscode und Lockdatei werden unverändert aus dem Fork übernommen. Welche Nachweise für den endgültigen Pin fehlen, steht in der [Release-Dokumentation](docs/RELEASE.md).
 
-Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, gehärtetes go2rtc und Alpines FFmpeg `9.1-r0` unter `/usr/bin/ffmpeg`. Go `1.27.4` baut go2rtc aus Upstream `v1.10.0` mit den Build-Dateien des gepinnten Forks. Das Image-Rezept übernimmt die exakte go2rtc-MIT-Lizenz und die Notices der eingebundenen Go-Module. Der Build übernimmt die unveränderten npm-Manifeste und `vendor/camera-utils` vor `npm ci` und verlangt die FFmpeg-Encoder `libx264`, `libopus` und `aac`.
+Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, `ringstream` aus dem Fork und Alpines FFmpeg `9.1-r0` unter `/usr/bin/ffmpeg`. Go `1.27.4` baut den Helper; das Rezept übernimmt die Go- und Modul-Notices. Der Build verlangt die FFmpeg-Encoder `libx264`, `libopus` und `aac`.
 
 ## Vor einem Update
 
@@ -18,4 +18,4 @@ Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und den Prüf
 
 ## Lizenz
 
-[Ring-MQTT](https://github.com/tsightler/ring-mqtt) stammt von Tom Sightler und Mitwirkenden ([MIT](LICENSE)). Das vorgesehene [go2rtc](https://github.com/AlexxIT/go2rtc) stammt von Alexey Khit und Mitwirkenden ([MIT](https://github.com/AlexxIT/go2rtc/blob/e220416fd477324be6d4e85491b1b2903a8bf4ee/LICENSE)). Dieses Repository enthält keine Binärdateien. Vor einer Verteilung fertiger Images sind die Lizenz- und gegebenenfalls Quellpflichten ihrer Komponenten separat nachzuweisen.
+[Ring-MQTT](https://github.com/tsightler/ring-mqtt) stammt von Tom Sightler und Mitwirkenden ([MIT](LICENSE)). Dieses Repository enthält keine Binärdateien. Vor einer Verteilung fertiger Images sind die Lizenz- und gegebenenfalls Quellpflichten ihrer Komponenten separat nachzuweisen.

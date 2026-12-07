@@ -102,5 +102,5 @@ try {
     process.exit(1)
 }
 
-// Camera workers inherit Node flags, so initialize Supervisor from the main entrypoint.
+console.info('Ring-MQTT launcher: Supervisor and MQTT options validated; starting the app.')
 await import('./ring-mqtt.js')
