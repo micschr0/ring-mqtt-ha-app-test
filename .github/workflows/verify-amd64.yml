@@ -184,9 +184,11 @@ jobs:
               fail 'The archive checksum recorded by the running image differs from the committed pin.'
           docker exec "$container" sh -ec '
               ! command -v go2rtc >/dev/null &&
+              ! command -v mosquitto_pub >/dev/null &&
+              ! command -v mosquitto_sub >/dev/null &&
               test ! -e scripts/start-stream.sh &&
               test ! -e scripts/monitor-stream.sh
-          ' || fail 'Unexpected v5 media tooling in the image.'
+          ' || fail 'Unexpected v5 tooling in the image.'
 
           # Ring discovery normally starts the helper. Exercise that same streamer module without a Ring account.
           timeout 20s docker exec -i --env RUNMODE=addon "$container" node --input-type=module <<'JS'

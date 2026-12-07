@@ -37,6 +37,12 @@ Für einen externen Broker `mqtts://` mit dessen Anmeldedaten statt Supervisor-P
 
 MQTT-Entitäten können reale Gerätebefehle senden. Vor dem Test auf passende Automationen und gespeicherte MQTT-Kommandos achten. Modi und Panik ausgeschaltet lassen und für diese Prüfung keine Alarm-, Schloss- oder Sirenenbefehle auslösen.
 
+### Alarm-Discovery und MQTT-Befehle beim Wechsel auf v6
+
+Falls ein zuvor eingesetzter Build den Alarmcode in einer Retain-Nachricht für die Alarm-Discovery gespeichert hat, vor der Migration den alten Sender stoppen und die betroffenen Alarmsteuerungen und Automationen außer Betrieb lassen. Die [Migrationsanleitung des gepinnten Forks](https://github.com/micschr0/ring-mqtt/blob/17634f6eae5f105e32752bd552d240211cb0f863/README.md#migrating-retained-alarm-discovery) beschreibt, wie sichere Discovery-Ersatzmeldungen geprüft, gegebenenfalls nur die betroffenen Topics geleert und zuvor gespeicherte Codes geändert werden. Der v5-Fork aus `2026.12.7` veröffentlichte Discovery ohne Retain.
+
+Mit konfiguriertem `disarm_code` verlangt Home Assistant den Code weiterhin. Direkte MQTT-Clients müssen `{"action":"DISARM","code":"<konfigurierter Code>"}` **ohne Retain** senden. `code` ist eine Zeichenkette, auch bei führenden Nullen. Ohne konfigurierten Code funktioniert weiterhin die einfache Nachricht `DISARM`, ebenfalls ohne Retain. Der v6-Kandidat ignoriert alte Retain-Befehle; solche Nachrichten bleiben bis zur gezielten Bereinigung im Broker.
+
 ## Kamera und Aufnahmen
 
 1. `enable_cameras` einschalten, eigene alphanumerische `livestream_user` und `livestream_pass` setzen und die App neu starten. Ohne vollständiges Zugangsdatenpaar bindet der v6-Helper `ringstream` RTSP an Loopback im App-Container. Die Hostfreigabe `8554/tcp` leer lassen. Den Klingeltaster drücken und die Änderung am MQTT-Klingelsensor prüfen.
@@ -56,3 +62,5 @@ Ein echter Ring-Stream, Aufnahmen aus dem Konto und die Generische Kamera auf HA
 ## Rückweg
 
 Bei unerwartetem Verhalten zuerst die App stoppen. Nur die für den Test angelegten Kamera-Integrationen und Zugänge zurücknehmen; den gemeinsam genutzten MQTT-Broker und seine Topics nicht pauschal löschen. Nach einem echten Login kann der Kontoinhaber die Testsitzung bei Ring widerrufen. Bei einem fehlgeschlagenen Update das vorab gesicherte Backup der bisherigen App wiederherstellen. Ein wiederhergestelltes Ring-Token kann bereits abgelaufen oder rotiert sein.
+
+Vor dem Start einer Version, die gespeicherte Befehle verarbeiten kann, alte gespeicherte Befehle löschen: Nur auf die betroffenen Befehls-Topics jeweils eine leere MQTT-Nachricht mit Retain senden. Falls die Zielversion Alarmcodes in der Retain-Discovery veröffentlicht, muss `disarm_code` vor dem ersten Start leer sein, auch nach Rücksicherung eines Backups. Betroffene Alarmsteuerungen und Automationen außer Betrieb lassen, solange die Codeabfrage fehlt.
