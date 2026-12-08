@@ -1,0 +1,712 @@
+name: Supervisor app install, update and restore acceptance
+
+on:
+  push:
+    branches: [verify/supervisor-app]
+
+permissions: {}
+
+jobs:
+  acceptance:
+    if: github.repository == 'micschr0/ring-mqtt-ha-app-test' && github.event.repository.fork == false && github.event.deleted == false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check runner and install pinned QEMU and OVMF
+        run: |
+          printf 'Runner image: %s (%s); workflow: %s\n' "$ImageOS" "$ImageVersion" "$GITHUB_SHA"
+          uname -smr
+          nproc
+          free -b
+          df -PB1 "$RUNNER_TEMP"
+          test "$(uname -m)" = x86_64
+          test "$(nproc)" -ge 2
+          test -c /dev/kvm || { echo '/dev/kvm is absent'; exit 1; }
+          sudo -n true
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo -n setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+          getfacl -p /dev/kvm
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends \
+            qemu-system-x86=1:6.2+dfsg-2ubuntu6.32 qemu-utils=1:6.2+dfsg-2ubuntu6.32 \
+            ovmf=2022.02-3ubuntu0.22.04.7
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf
+          test -r /usr/share/ovmf/OVMF.fd
+
+      - name: Install release signature verifier
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Verify HAOS, boot the guest and run install, update and restore
+        run: |
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/haos.XXXXXXXX")
+          cd "$work"
+          available=$(df -PB1 . | awk 'NR == 2 { print $4 }')
+          echo "Host bytes available before download: $available"
+          test "$available" -ge $((8 * 1024**3)) || { echo 'Less than 8 GiB for the guest'; exit 1; }
+          image=haos_ova-18.4.qcow2.xz
+          sha256=756ec485b1b153099ca53e88a5eebd63a801d56b791afe5c6d63ef94a35dc02d
+          release=https://github.com/home-assistant/operating-system/releases/download/18.4
+          for file in SHA256SUMS SHA256SUMS.sigstore.json "$image"; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 10 --max-time 150 --retry 2 --retry-max-time 180 \
+              --output "$file" "$release/$file"
+          done
+          printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 \
+            "$(command -v cosign)" | sha256sum --strict -c -
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity 'https://github.com/home-assistant/operating-system/.github/workflows/build.yaml@refs/tags/18.4' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' SHA256SUMS
+          grep -Fx "$sha256  $image" SHA256SUMS | sha256sum --strict -c -
+          xz -dc "$image" > haos.qcow2
+          rm "$image"
+          qemu-img info haos.qcow2
+          if (( $(qemu-img info --output=json haos.qcow2 | jq -er '."virtual-size"') < 32 * 1024**3 )); then
+            qemu-img resize haos.qcow2 32G
+          fi
+
+          qemu-system-x86_64 -machine pc -accel kvm -cpu host -smp 2 -m 4096 \
+            -bios /usr/share/ovmf/OVMF.fd -drive file=haos.qcow2,if=virtio,format=qcow2 \
+            -nic user,model=virtio-net-pci -display none -monitor none -serial file:serial.log \
+            -device virtio-serial \
+            -chardev socket,path=agent.sock,server=on,wait=off,id=agent \
+            -device virtserialport,chardev=agent,name=org.qemu.guest_agent.0 >qemu.log 2>&1 &
+          vm=$!
+          trap 'kill "$vm" 2>/dev/null || true; wait "$vm" 2>/dev/null || true
+            df -PB1 .; du -B1 haos.qcow2 2>/dev/null || true; tail -n 40 qemu.log
+            grep -Eao "Welcome to Home Assistant|homeassistant login:" serial.log | tail -n 5 || true' EXIT
+
+          cat > guest.sh <<'GUEST'
+          # guest-script-begin
+          set -eu
+
+          REPO_URL='https://github.com/micschr0/ring-mqtt-ha-app-test'
+          REPO_ID='0d33c41d'
+          APP_ID='0d33c41d_ring_mqtt_test'
+          BASELINE_SHA='1690ccee291fbc6d50860b3ca2f82e760357d781'
+          BASELINE_TREE='79e12085d68ba34d612f84e4a604fc162f626993'
+          BASELINE_VERSION='2026.12.7'
+          BASELINE_FORK='f37a6b0a9e6d53f8119722ea1360bc9e8be10162'
+          CANDIDATE_SHA='474950a9523299b50fbe6095e8534f4245d709a4'
+          CANDIDATE_TREE='afa7ca29cf23dc9b746608be7c80c2a2c77fa321'
+          CANDIDATE_VERSION='2026.12.8'
+          CANDIDATE_FORK='960b199afd02e36aa1d8c4badbde92807a92fe54'
+          APP_DATA="/mnt/data/supervisor/apps/data/$APP_ID"
+          CONTAINER="app_$APP_ID"
+          APP_HOST="0d33c41d-ring-mqtt-test"
+          STATE_SYSTEM_ID='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+          ALTERED_SYSTEM_ID='fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
+
+          FAILED=0
+          PHASE_NAME='boot'
+          PHASE_START=0
+
+          log() { printf '%s\n' "$*"; }
+
+          phase() {
+              PHASE_NAME=$1
+              PHASE_START=$(date +%s)
+              printf '\n== PHASE %s | %s ==\n' "$1" "$(date -u +%FT%TZ)"
+          }
+
+          phase_done() {
+              now=$(date +%s)
+              available=$(df -k /mnt/data | awk 'NR == 2 { print $4 }')
+              printf 'PHASE %s DONE | %ss | %s | /mnt/data available KB: %s\n' \
+                  "$PHASE_NAME" "$((now - PHASE_START))" "$(date -u +%FT%TZ)" "$available"
+              evidence phase "$PHASE_NAME" "$((now - PHASE_START))s"
+          }
+
+          evidence() { printf 'EVIDENCE|%s|%s|%s\n' "$1" "$2" "$3"; }
+          gate() { printf 'GATE|%s|PASS\n' "$1"; }
+          fail() {
+              FAILED=1
+              printf '\nFAIL: %s\n' "$*" >&2
+              diagnostics
+              exit 1
+          }
+          assert_eq() {
+              [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"
+          }
+
+          diagnostics() {
+              set +e
+              printf '\n--- containers ---\n'
+              docker ps -a --format '{{.Names}} {{.Status}}' | head -40
+              printf '\n--- supervisor log tail ---\n'
+              docker logs hassio_supervisor --tail 120 2>&1 |
+                  sed -E 's#(mqtts?://)[^@[:space:]]*@#\1***@#g'
+              printf '\n--- app log tail ---\n'
+              docker logs "$CONTAINER" --tail 80 2>&1 |
+                  sed -E 's#(mqtts?://)[^@[:space:]]*@#\1***@#g'
+              printf '\n--- store clone ---\n'
+              sup_git rev-parse HEAD 2>&1
+              sup_git status --short 2>&1 | head -20
+              printf '\n--- disk ---\n'
+              df -k /mnt/data 2>&1
+              du -sk /mnt/data/supervisor 2>&1
+          }
+          on_exit() {
+              status=$?
+              if [ "$status" -ne 0 ] && [ "$FAILED" -eq 0 ]; then
+                  printf '\nFAIL: unexpected exit %s\n' "$status" >&2
+                  diagnostics
+              fi
+          }
+          trap on_exit EXIT
+
+          # logic-begin
+          BASELINE_FETCH_REFSPEC='+refs/heads/verify/amd64:refs/remotes/origin/verify-amd64'
+          CANONICAL_FETCH_REFSPEC='+refs/heads/main:refs/remotes/origin/main'
+
+          fetch_refspec() {
+              case $1 in
+                  baseline) printf '%s\n' "$BASELINE_FETCH_REFSPEC" ;;
+                  candidate) printf '%s\n' "${ORIGINAL_FETCH:-$CANONICAL_FETCH_REFSPEC}" ;;
+                  *) return 1 ;;
+              esac
+          }
+
+          repository_id() {
+              printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sha1sum | cut -c1-8
+          }
+
+          version_lt() {
+              awk -v left="$1" -v right="$2" 'BEGIN {
+                  n = split(left, a, ".")
+                  m = split(right, b, ".")
+                  if (n != 3 || m != 3) exit 2
+                  for (i = 1; i <= 3; i++) {
+                      if (a[i] !~ /^[0-9]+$/ || b[i] !~ /^[0-9]+$/) exit 2
+                      if (a[i] + 0 < b[i] + 0) exit 0
+                      if (a[i] + 0 > b[i] + 0) exit 1
+                  }
+                  exit 1
+              }'
+          }
+          # logic-end
+
+          sup_git() { docker exec hassio_supervisor git -C "/data/apps/git/$REPO_ID" "$@"; }
+
+          ha_json() { ha "$@" --no-progress --raw-json; }
+
+          store_field() {
+              ha_json store apps |
+                  jq -r --arg slug "$APP_ID" --arg key "$1" \
+                      '.data.addons[] | select(.slug == $slug) | .[$key]'
+          }
+
+          installed_field() {
+              ha_json apps info "$APP_ID" | jq -r --arg key "$1" '.data[$key]'
+          }
+
+          assert_store_offer() { # version stage label
+              offered=$(store_field version_latest) || fail "$3: store app is missing"
+              staged=$(store_field stage) || fail "$3: store stage is missing"
+              assert_eq "$offered" "$1" "$3 offered version"
+              assert_eq "$staged" "$2" "$3 store stage"
+              evidence store "$3-version" "$offered"
+              evidence store "$3-stage" "$staged"
+          }
+
+          assert_clone() { # commit tree label
+              head=$(sup_git rev-parse HEAD) || fail "$3: cannot read clone HEAD"
+              origin=$(sup_git rev-parse refs/remotes/origin/main) ||
+                  fail "$3: cannot read origin/main"
+              tree=$(sup_git rev-parse HEAD:ring-mqtt) || fail "$3: cannot read package tree"
+              assert_eq "$head" "$1" "$3 HEAD"
+              assert_eq "$origin" "$1" "$3 origin/main"
+              assert_eq "$tree" "$2" "$3 ring-mqtt tree"
+              evidence store "$3-head" "$head"
+              evidence store "$3-tree" "$tree"
+          }
+
+          assert_identity() { # version stage label
+              assert_eq "$(installed_field slug)" "$APP_ID" "$3 full app id"
+              assert_eq "$(installed_field repository)" "$REPO_ID" "$3 repository id"
+              assert_eq "$(installed_field version)" "$1" "$3 installed version"
+              assert_eq "$(installed_field stage)" "$2" "$3 installed stage"
+              evidence app "$3-slug" "$(installed_field slug)"
+              evidence app "$3-version" "$(installed_field version)"
+          }
+
+          assert_fork() { # revision label
+              marker=$(docker exec "$CONTAINER" cat /opt/ring-mqtt/fork-revision) ||
+                  fail "$2: cannot read fork-revision"
+              assert_eq "$marker" "$1" "$2 fork-revision"
+              evidence app "$2-fork" "$marker"
+          }
+
+          options_digest() {
+              ha_json apps info "$APP_ID" | jq -cS '.data.options' | sha256sum | cut -d' ' -f1
+          }
+
+          safe_options() {
+              ha_json apps info "$APP_ID" |
+                  jq -c '{debug: .data.options.debug, enable_cameras: .data.options.enable_cameras, enable_modes: .data.options.enable_modes, location_ids: .data.options.location_ids}'
+          }
+
+          data_manifest() {
+              (
+                  cd "$APP_DATA"
+                  find . -type f | LC_ALL=C sort | while IFS= read -r file; do
+                      printf '%s %s %s\n' "$(stat -c '%a' "$file")" \
+                          "$(sha256sum "$file" | cut -d' ' -f1)" "$file"
+                  done
+              )
+          }
+
+          data_digest() { data_manifest | sha256sum | cut -d' ' -f1; }
+
+          options_json() { # debug value
+              printf '{"options":{"debug":%s,"mqtt_url":"mqtts://broker.invalid:8883","mqtt_options":"","enable_cameras":true,"enable_modes":true,"enable_panic":false,"livestream_user":"","livestream_pass":"","disarm_code":"","location_ids":["424242"]}}' "$1"
+          }
+
+          post_options() {
+              docker exec -i hassio_cli sh -ec '
+                  curl -fsS --max-time 30 -X POST \
+                      -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+                      -H "Content-Type: application/json" \
+                      --data-binary @- \
+                      "http://supervisor/addons/$1/options"
+              ' sh "$APP_ID"
+          }
+
+          app_ready() {
+              ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CONTAINER" 2>/dev/null || true)
+              for host in "$APP_HOST" "$CONTAINER" "$ip"; do
+                  [ -n "$host" ] || continue
+                  if body=$(docker exec hassio_supervisor python3 -c '
+          import sys
+          import urllib.request
+
+          request = urllib.request.Request(
+              "http://" + sys.argv[1] + ":55123/get-state",
+              headers={
+                  "X-Remote-User-Id": "0123456789abcdef0123456789abcdef",
+                  "X-Remote-User-Groups": "system-admin",
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=5) as response:
+                  print(response.read().decode())
+          except Exception:
+              sys.exit(1)
+          ' "$host" 2>/dev/null); then
+                      printf '%s' "$body"
+                      return 0
+                  fi
+              done
+              return 1
+          }
+
+          wait_ready() {
+              deadline=$(( $(date +%s) + 300 ))
+              while :; do
+                  if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] &&
+                      body=$(app_ready 2>/dev/null) &&
+                      printf '%s' "$body" | jq -e '.connected == false' >/dev/null 2>&1; then
+                      printf '%s\n' "$body" | jq -c '{connected, displayName}'
+                      return 0
+                  fi
+                  [ "$(date +%s)" -lt "$deadline" ] || return 1
+                  sleep 3
+              done
+          }
+
+          # readiness-probe-begin
+          core_api_ready() {
+              timeout 20 docker exec -i homeassistant python3 - <<'PY'
+          import http.client
+          import json
+          import os
+          import socket
+          import sys
+
+          class UnixHTTPConnection(http.client.HTTPConnection):
+              def __init__(self, path, timeout=5):
+                  super().__init__("localhost", timeout=timeout)
+                  self._unix_path = path
+
+              def connect(self):
+                  self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  self.sock.settimeout(self.timeout)
+                  self.sock.connect(self._unix_path)
+
+
+          path = os.environ.get("SUPERVISOR_CORE_API_SOCKET")
+          if not path:
+              sys.exit("core API: SUPERVISOR_CORE_API_SOCKET is missing in the Core container")
+
+          connection = UnixHTTPConnection(path)
+          try:
+              connection.request("GET", "/api/core/state")
+              response = connection.getresponse()
+              status = response.status
+              body = response.read(4096)
+          except OSError as err:
+              sys.exit(f"core API: Core socket unavailable ({type(err).__name__})")
+          finally:
+              connection.close()
+
+          if status != 200:
+              sys.exit(f"core API: HTTP {status} for /api/core/state")
+
+          try:
+              state = json.loads(body)["state"]
+          except (ValueError, KeyError, TypeError):
+              sys.exit("core API: /api/core/state did not answer a JSON object with state")
+
+          if state != "RUNNING":
+              sys.exit(f"core API: state {state!r}, not RUNNING")
+
+          print("core API: /api/core/state RUNNING")
+          PY
+          }
+          # readiness-probe-end
+
+          phase boot-readiness
+          deadline=$(( $(date +%s) + 600 ))
+          observed='none observed'
+          while :; do
+              if os=$(timeout 8 ha os info --no-progress --raw-json 2>/dev/null) &&
+                  supervisor=$(timeout 8 ha supervisor info --no-progress --raw-json 2>/dev/null) &&
+                  core=$(timeout 8 ha core info --no-progress --raw-json 2>/dev/null) &&
+                  [ "$(timeout 8 docker inspect -f '{{.State.Running}} {{.Config.Image}}' homeassistant 2>/dev/null)" \
+                      = 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.1' ] &&
+                  observed=$(jq -cen --argjson os "$os" --argjson supervisor "$supervisor" --argjson core "$core" '
+                      select([$os, $supervisor, $core] | all(.result == "ok")) |
+                      select($os.data.version == "18.4" and $supervisor.data.version == "2026.12.0"
+                          and $supervisor.data.arch == "amd64" and $supervisor.data.healthy == true
+                          and $supervisor.data.supported == true and $core.data.version == "2026.12.1") |
+                      {haos: $os.data.version, supervisor: ($supervisor.data | {version, arch, healthy, supported}),
+                          core: ($core.data | {version, machine})}') &&
+                  core_api_ready 2>/dev/null; then
+                  printf '%s\n' "$observed"
+                  break
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                  printf 'Readiness timeout. Last observed: %s\n' "$observed" >&2
+                  core_api_ready || true
+                  fail 'Supervisor and Core did not reach the pinned readiness state'
+              fi
+              sleep 5
+          done
+          evidence boot haos "$(printf '%s' "$observed" | jq -r '.haos')"
+          evidence boot supervisor "$(printf '%s' "$observed" | jq -r '.supervisor.version')"
+          evidence boot core "$(printf '%s' "$observed" | jq -r '.core.version')"
+          gate boot-readiness
+          phase_done
+
+          phase add-repository
+          case "$APP_ID" in
+              *local_*|*'#'*) fail "app id must not contain local_ or a branch suffix" ;;
+          esac
+          if version_lt "$BASELINE_VERSION" "$CANDIDATE_VERSION"; then
+              :
+          else
+              fail "candidate $CANDIDATE_VERSION is not newer than baseline $BASELINE_VERSION"
+          fi
+          derived=$(repository_id "$REPO_URL")
+          assert_eq "$derived" "$REPO_ID" 'derived repository prefix'
+          assert_eq "${derived}_ring_mqtt_test" "$APP_ID" 'derived full app id'
+          added=$(ha_json store add "$REPO_URL") || fail 'store add failed'
+          printf '%s' "$added" | jq -e '.result == "ok"' >/dev/null ||
+              fail 'store add did not report ok'
+          repo_source=$(ha_json store |
+              jq -r --arg slug "$REPO_ID" '.data.repositories[] | select(.slug == $slug) | .source')
+          assert_eq "$repo_source" "$REPO_URL" 'repository source'
+          assert_store_offer "$CANDIDATE_VERSION" stable discovery
+          evidence repo id "$REPO_ID"
+          evidence repo app-id "$APP_ID"
+          gate repository-identity
+          phase_done
+
+          phase pin-baseline
+          ORIGINAL_FETCH=$(sup_git config --local --get remote.origin.fetch) ||
+              fail 'cannot read the clone fetch refspec'
+          [ -n "$ORIGINAL_FETCH" ] || fail 'clone has no origin fetch refspec'
+          evidence store original-fetch "$ORIGINAL_FETCH"
+          sup_git fetch --no-tags --depth=1 origin "$BASELINE_SHA" ||
+              fail 'cannot fetch the pinned baseline commit'
+          sup_git update-ref refs/remotes/origin/main "$BASELINE_SHA" ||
+              fail 'cannot pin origin/main to the baseline'
+          sup_git config --local --replace-all remote.origin.fetch "$(fetch_refspec baseline)" ||
+              fail 'cannot remap the clone fetch refspec'
+          assert_eq "$(sup_git rev-parse refs/remotes/origin/main)" "$BASELINE_SHA" \
+              'pinned origin/main'
+          timeout 600 ha store reload --no-progress --raw-json >/tmp/store-baseline.json 2>&1 ||
+              fail 'store reload for the pinned baseline failed'
+          printf '%s' "$(cat /tmp/store-baseline.json)" | jq -e '.result == "ok"' >/dev/null ||
+              fail 'store reload for the pinned baseline did not report ok'
+          assert_clone "$BASELINE_SHA" "$BASELINE_TREE" baseline
+          assert_store_offer "$BASELINE_VERSION" experimental baseline
+          config_version=$(sup_git show HEAD:ring-mqtt/config.yaml |
+              sed -n 's/^version: "\([^"]*\)"$/\1/p')
+          assert_eq "$config_version" "$BASELINE_VERSION" 'baseline config version'
+          gate store-baseline
+          phase_done
+
+          phase install-baseline
+          timeout 2400 ha apps install "$APP_ID" --no-progress --raw-json \
+              >/tmp/install-baseline.json 2>&1 ||
+              fail "baseline install failed: $(tail -n 20 /tmp/install-baseline.json)"
+          jq -e '.result == "ok"' /tmp/install-baseline.json >/dev/null ||
+              fail "baseline install did not report ok: $(tail -n 20 /tmp/install-baseline.json)"
+          assert_identity "$BASELINE_VERSION" experimental "install"
+          gate install-baseline
+          phase_done
+
+          phase configure-baseline
+          if [ "$(installed_field state)" != stopped ]; then
+              timeout 300 ha apps stop "$APP_ID" --no-progress --raw-json \
+                  >/tmp/stop-baseline.json 2>&1 ||
+                  fail "baseline stop failed: $(tail -n 20 /tmp/stop-baseline.json)"
+          fi
+          assert_eq "$(installed_field state)" stopped 'baseline app state before start'
+          configured=$(options_json false | post_options) ||
+              fail 'setting the synthetic options failed'
+          printf '%s' "$configured" | jq -e '.result == "ok"' >/dev/null ||
+              fail 'setting the synthetic options did not report ok'
+          mkdir -p "$APP_DATA"
+          printf '{"ring_token":"","systemId":"%s","devices":{"42424241":{"motion":{"duration":42}}},"discoveryTopics":{}}\n' \
+              "$STATE_SYSTEM_ID" >"$APP_DATA/ring-state.json"
+          chmod 600 "$APP_DATA/ring-state.json"
+          assert_eq "$(stat -c '%a' "$APP_DATA/ring-state.json")" 600 'ring-state.json mode'
+          gate configure-baseline
+          phase_done
+
+          phase start-baseline
+          timeout 600 ha apps start "$APP_ID" --no-progress --raw-json >/tmp/start-baseline.json 2>&1 ||
+              fail "baseline start failed: $(tail -n 20 /tmp/start-baseline.json)"
+          ready=$(wait_ready) || fail 'baseline app did not become ready'
+          printf '%s\n' "$ready"
+          assert_fork "$BASELINE_FORK" baseline
+          BASELINE_OPTIONS=$(options_digest)
+          BASELINE_SAFE=$(safe_options)
+          BASELINE_DATA=$(data_digest)
+          BASELINE_DIR_MODE=$(stat -c '%a' "$APP_DATA")
+          BASELINE_STATE_MODE=$(stat -c '%a' "$APP_DATA/ring-state.json")
+          evidence options baseline-digest "$BASELINE_OPTIONS"
+          evidence options baseline-safe "$BASELINE_SAFE"
+          evidence data baseline-digest "$BASELINE_DATA"
+          evidence data baseline-dir-mode "$BASELINE_DIR_MODE"
+          evidence data baseline-state-mode "$BASELINE_STATE_MODE"
+          evidence entities status 'omitted-separate-stage'
+          gate start-baseline
+          phase_done
+
+          phase backup-baseline
+          BACKUP_JSON=$(timeout 2400 ha backups new --name ring-mqtt-supervisor-baseline \
+              --app "$APP_ID" --no-progress --raw-json 2>/tmp/backup.err) ||
+              fail "baseline backup failed: $(tail -n 20 /tmp/backup.err)"
+          BACKUP_SLUG=$(printf '%s' "$BACKUP_JSON" | jq -r '.data.slug')
+          [ -n "$BACKUP_SLUG" ] && [ "$BACKUP_SLUG" != null ] || fail 'backup has no slug'
+          BACKUP_KB=$(du -sk /mnt/data/supervisor/backup 2>/dev/null | awk '{ print $1 }')
+          evidence backup slug "$BACKUP_SLUG"
+          evidence backup size-kb "$BACKUP_KB"
+          gate backup-baseline
+          phase_done
+
+          phase restore-refspec
+          sup_git config --local --replace-all remote.origin.fetch "$(fetch_refspec candidate)" ||
+              fail 'cannot restore the canonical fetch refspec'
+          timeout 600 ha store reload --no-progress --raw-json >/tmp/store-candidate.json 2>&1 ||
+              fail 'store reload for the candidate failed'
+          jq -e '.result == "ok"' /tmp/store-candidate.json >/dev/null ||
+              fail 'store reload for the candidate did not report ok'
+          assert_clone "$CANDIDATE_SHA" "$CANDIDATE_TREE" candidate
+          assert_store_offer "$CANDIDATE_VERSION" stable candidate
+          gate store-candidate
+          phase_done
+
+          phase update-candidate
+          timeout 3000 ha apps update "$APP_ID" --no-progress --raw-json \
+              >/tmp/update-candidate.json 2>&1 ||
+              fail "candidate update failed: $(tail -n 20 /tmp/update-candidate.json)"
+          jq -e '.result == "ok"' /tmp/update-candidate.json >/dev/null ||
+              fail "candidate update did not report ok: $(tail -n 20 /tmp/update-candidate.json)"
+          assert_identity "$CANDIDATE_VERSION" stable "upgrade"
+          assert_eq "$(installed_field slug)" "$APP_ID" 'upgrade kept the full app id'
+          assert_fork "$CANDIDATE_FORK" upgrade
+          UPGRADE_OPTIONS=$(options_digest)
+          UPGRADE_DATA=$(data_digest)
+          assert_eq "$UPGRADE_OPTIONS" "$BASELINE_OPTIONS" 'upgrade options digest'
+          assert_eq "$(safe_options)" "$BASELINE_SAFE" 'upgrade safe options'
+          assert_eq "$UPGRADE_DATA" "$BASELINE_DATA" 'upgrade /data digest'
+          assert_eq "$(stat -c '%a' "$APP_DATA")" "$BASELINE_DIR_MODE" 'upgrade /data mode'
+          assert_eq "$(stat -c '%a' "$APP_DATA/ring-state.json")" "$BASELINE_STATE_MODE" 'upgrade state mode'
+          printf 'OPTION-DIFF|baseline=%s|upgrade=%s|identical=true\n' "$BASELINE_OPTIONS" "$UPGRADE_OPTIONS"
+          printf 'DATA-DIFF|baseline=%s|upgrade=%s|identical=true\n' "$BASELINE_DATA" "$UPGRADE_DATA"
+          ready=$(wait_ready) || fail 'upgraded app did not become ready'
+          printf '%s\n' "$ready"
+          gate upgrade-candidate
+          phase_done
+
+          phase diverge
+          diverged=$(options_json true | post_options) ||
+              fail 'setting the divergent option failed'
+          printf '%s' "$diverged" | jq -e '.result == "ok"' >/dev/null ||
+              fail 'setting the divergent option did not report ok'
+          printf '{"ring_token":"","systemId":"%s","devices":{"42424241":{"motion":{"duration":7}}},"discoveryTopics":{}}\n' \
+              "$ALTERED_SYSTEM_ID" >"$APP_DATA/ring-state.json"
+          chmod 600 "$APP_DATA/ring-state.json"
+          DIVERGED_OPTIONS=$(options_digest)
+          DIVERGED_DATA=$(data_digest)
+          [ "$DIVERGED_OPTIONS" != "$BASELINE_OPTIONS" ] || fail 'option divergence was not persisted'
+          [ "$DIVERGED_DATA" != "$BASELINE_DATA" ] || fail '/data divergence was not persisted'
+          evidence options diverged-digest "$DIVERGED_OPTIONS"
+          evidence options diverged-safe "$(safe_options)"
+          evidence data diverged-digest "$DIVERGED_DATA"
+          printf 'OPTION-DIFF|baseline=%s|diverged=%s|identical=false\n' "$BASELINE_OPTIONS" "$DIVERGED_OPTIONS"
+          printf 'DATA-DIFF|baseline=%s|diverged=%s|identical=false\n' "$BASELINE_DATA" "$DIVERGED_DATA"
+          gate divergence
+          phase_done
+
+          # restore-gates-begin
+          phase restore-baseline
+          assert_store_offer "$CANDIDATE_VERSION" stable before-restore
+          gate store-offer-before-restore
+          timeout 2400 ha backups restore "$BACKUP_SLUG" --app "$APP_ID" --no-progress --raw-json \
+              >/tmp/restore-baseline.json 2>&1 ||
+              fail "baseline restore failed: $(tail -n 20 /tmp/restore-baseline.json)"
+          gate restore-command
+          assert_store_offer "$CANDIDATE_VERSION" stable after-restore
+          gate store-offer-after-restore
+          ready=$(wait_ready) || fail 'restored app did not become ready'
+          printf '%s\n' "$ready"
+          assert_identity "$BASELINE_VERSION" experimental "restore"
+          assert_eq "$(installed_field update_available)" true 'restore keeps the candidate offered'
+          gate restored-version
+          assert_fork "$BASELINE_FORK" restore
+          gate restored-fork
+          RESTORED_OPTIONS=$(options_digest)
+          assert_eq "$RESTORED_OPTIONS" "$BASELINE_OPTIONS" 'restored options digest'
+          assert_eq "$(safe_options)" "$BASELINE_SAFE" 'restored safe options'
+          printf 'OPTION-DIFF|baseline=%s|restored=%s|identical=true\n' "$BASELINE_OPTIONS" "$RESTORED_OPTIONS"
+          gate restored-options
+          RESTORED_DATA=$(data_digest)
+          assert_eq "$RESTORED_DATA" "$BASELINE_DATA" 'restored /data digest'
+          assert_eq "$(stat -c '%a' "$APP_DATA")" "$BASELINE_DIR_MODE" 'restored /data mode'
+          assert_eq "$(stat -c '%a' "$APP_DATA/ring-state.json")" "$BASELINE_STATE_MODE" 'restored state mode'
+          assert_eq "$(jq -r '.systemId' "$APP_DATA/ring-state.json")" "$STATE_SYSTEM_ID" 'restored systemId'
+          printf 'DATA-DIFF|baseline=%s|restored=%s|identical=true\n' "$BASELINE_DATA" "$RESTORED_DATA"
+          gate restored-data
+          gate restored-ready
+          phase_done
+          # restore-gates-end
+
+          phase final
+          assert_clone "$CANDIDATE_SHA" "$CANDIDATE_TREE" final
+          assert_store_offer "$CANDIDATE_VERSION" stable final
+          assert_eq "$(installed_field slug)" "$APP_ID" 'final full app id'
+          assert_eq "$(installed_field version)" "$BASELINE_VERSION" 'final installed version'
+          assert_eq "$(installed_field update_available)" true 'final update availability'
+          assert_eq "$(docker ps -a --format '{{.Names}}' | grep -cx "$CONTAINER")" 1 'single app container'
+          gate final-state
+          evidence entities status 'not-tested-omitted'
+          printf '\nACCEPTANCE PASS\n'
+          phase_done
+          # guest-script-end
+          GUEST
+
+          status=0
+          python3 - "$vm" <<'PY' || status=$?
+          import base64
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import sys
+          import time
+
+
+          def rpc(stream, name, arguments):
+              stream.write(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
+              stream.flush()
+              return json.loads(stream.readline())["return"]
+
+
+          deadline = time.monotonic() + 150
+          while True:
+              os.kill(int(sys.argv[1]), 0)
+              agent = socket.socket(socket.AF_UNIX)
+              agent.settimeout(4)
+              stream = agent.makefile("rwb")
+              try:
+                  agent.connect("agent.sock")
+                  token = time.monotonic_ns()
+                  if rpc(stream, "guest-sync", {"id": token}) == token:
+                      break
+              except (OSError, ValueError, KeyError):
+                  pass
+              stream.close()
+              agent.close()
+              if time.monotonic() >= deadline:
+                  sys.exit("HAOS guest agent did not become ready")
+              time.sleep(2)
+
+          with agent, stream:
+              process = rpc(stream, "guest-exec", {
+                  "path": "/bin/sh",
+                  "arg": ["-ec", Path("guest.sh").read_text()],
+                  "capture-output": True,
+              })
+              deadline = time.monotonic() + 5400
+              killed = False
+              while True:
+                  result = rpc(stream, "guest-exec-status", process)
+                  if result["exited"]:
+                      out = base64.b64decode(result.get("out-data", ""))
+                      err = base64.b64decode(result.get("err-data", ""))
+                      Path("guest.log").write_bytes(out + err)
+                      sys.stdout.buffer.write(out)
+                      sys.stderr.buffer.write(err)
+                      sys.exit(result.get("exitcode", 1))
+                  now = time.monotonic()
+                  if now >= deadline:
+                      if not killed:
+                          command = "kill -TERM {0} 2>/dev/null || kill -KILL {0}".format(process["pid"])
+                          rpc(stream, "guest-exec", {
+                              "path": "/bin/sh",
+                              "arg": ["-c", command],
+                          })
+                          killed = True
+                          deadline = now + 60
+                          continue
+                      sys.exit("Supervisor acceptance did not finish within 90 minutes")
+                  time.sleep(5)
+          PY
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Supervisor acceptance failed'
+              echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+              echo "Add-on commit: $GITHUB_SHA"
+              echo 'See the job log for the phase diagnostics.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+
+          {
+            echo '### Supervisor install, update and restore acceptance'
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+            echo "Add-on commit: $GITHUB_SHA"
+            echo
+            echo '| Gate | Result |'
+            echo '| --- | --- |'
+            grep '^GATE|' guest.log | awk -F'|' '{ printf "| %s | %s |\n", $2, $3 }' || true
+            echo
+            echo '| Evidence | Key | Value |'
+            echo '| --- | --- | --- |'
+            grep '^EVIDENCE|' guest.log | awk -F'|' '{ printf "| %s | %s | %s |\n", $2, $3, $4 }' || true
+            echo
+            echo 'Entity-registry preservation is not part of this workflow; see docs/RELEASE.md.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo 'Supervisor acceptance finished.'
