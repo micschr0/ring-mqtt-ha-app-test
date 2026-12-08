@@ -83,23 +83,87 @@ jobs:
             df -PB1 .; du -B1 haos.qcow2; tail -n 40 qemu.log
             grep -Eao "Welcome to Home Assistant|homeassistant login:" serial.log | tail -n 5 || true' EXIT
           cat > probe.sh <<'GUEST'
-          until os=$(timeout 8 ha os info --no-progress --raw-json 2>/dev/null) &&
-            supervisor=$(timeout 8 ha supervisor info --no-progress --raw-json 2>/dev/null) &&
-            core=$(timeout 8 ha core info --no-progress --raw-json 2>/dev/null) &&
-            [ "$(timeout 8 docker inspect -f '{{.State.Running}} {{.Config.Image}}' homeassistant 2>/dev/null)" \
-              = 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.1' ] &&
-            jq -cen --argjson os "$os" --argjson supervisor "$supervisor" --argjson core "$core" '
-              select([$os, $supervisor, $core] | all(.result == "ok")) |
-              select($os.data.version == "18.4" and $supervisor.data.version == "2026.12.0"
-                and $supervisor.data.arch == "amd64" and $supervisor.data.healthy == true
-                and $supervisor.data.supported == true and $core.data.version == "2026.12.1") |
-              {haos: $os.data.version, supervisor: ($supervisor.data | {version, arch, healthy, supported}),
-                core: ($core.data | {version, machine})}'
-          do
+          # guest-script-begin
+          # readiness-probe-begin
+          core_api_ready() {
+            timeout 20 docker exec -i homeassistant python3 - <<'PY'
+          import http.client
+          import json
+          import os
+          import socket
+          import sys
+
+          class UnixHTTPConnection(http.client.HTTPConnection):
+              def __init__(self, path, timeout=5):
+                  super().__init__("localhost", timeout=timeout)
+                  self._unix_path = path
+
+              def connect(self):
+                  self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  self.sock.settimeout(self.timeout)
+                  self.sock.connect(self._unix_path)
+
+
+          path = os.environ.get("SUPERVISOR_CORE_API_SOCKET")
+          if not path:
+              sys.exit("core API: SUPERVISOR_CORE_API_SOCKET is missing in the Core container")
+
+          connection = UnixHTTPConnection(path)
+          try:
+              connection.request("GET", "/api/core/state")
+              response = connection.getresponse()
+              status = response.status
+              body = response.read(4096)
+          except OSError as err:
+              sys.exit(f"core API: Core socket unavailable ({type(err).__name__})")
+          finally:
+              connection.close()
+
+          if status != 200:
+              sys.exit(f"core API: HTTP {status} for /api/core/state")
+
+          try:
+              state = json.loads(body)["state"]
+          except (ValueError, KeyError, TypeError):
+              sys.exit("core API: /api/core/state did not answer a JSON object with state")
+
+          if state != "RUNNING":
+              sys.exit(f"core API: state {state!r}, not RUNNING")
+
+          print("core API: /api/core/state RUNNING")
+          PY
+          }
+          # readiness-probe-end
+
+          deadline=$(( $(date +%s) + 600 ))
+          observed='none observed'
+          while :; do
+            if os=$(timeout 8 ha os info --no-progress --raw-json 2>/dev/null) &&
+              supervisor=$(timeout 8 ha supervisor info --no-progress --raw-json 2>/dev/null) &&
+              core=$(timeout 8 ha core info --no-progress --raw-json 2>/dev/null) &&
+              [ "$(timeout 8 docker inspect -f '{{.State.Running}} {{.Config.Image}}' homeassistant 2>/dev/null)" \
+                = 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.1' ] &&
+              observed=$(jq -cen --argjson os "$os" --argjson supervisor "$supervisor" --argjson core "$core" '
+                select([$os, $supervisor, $core] | all(.result == "ok")) |
+                select($os.data.version == "18.4" and $supervisor.data.version == "2026.12.0"
+                  and $supervisor.data.arch == "amd64" and $supervisor.data.healthy == true
+                  and $supervisor.data.supported == true and $core.data.version == "2026.12.1") |
+                {haos: $os.data.version, supervisor: ($supervisor.data | {version, arch, healthy, supported}),
+                  core: ($core.data | {version, machine})}') &&
+              core_api_ready 2>/dev/null; then
+              printf '%s\n' "$observed"
+              break
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              printf 'Readiness timeout. Last observed: %s\n' "$observed" >&2
+              core_api_ready || true
+              exit 1
+            fi
             sleep 5
           done
           uname -m
           df -k /mnt/data
+          # guest-script-end
           GUEST
 
           python3 - "$vm" <<'PY'
@@ -149,6 +213,6 @@ jobs:
                       sys.stderr.buffer.write(base64.b64decode(result.get("err-data", "")))
                       sys.exit(result.get("exitcode", 1))
                   time.sleep(5)
-              sys.exit("HAOS did not report the required Supervisor and Core versions in 12 minutes")
+              sys.exit("HAOS boot did not reach a ready Core API within 12 minutes")
           PY
           echo 'HAOS boot confirmed with hardware KVM acceleration.'
