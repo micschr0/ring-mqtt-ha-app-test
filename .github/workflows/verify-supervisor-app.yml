@@ -103,6 +103,15 @@ jobs:
           APP_HOST="0d33c41d-ring-mqtt-test"
           STATE_SYSTEM_ID='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
           ALTERED_SYSTEM_ID='fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
+          MQTT_IMAGE='eclipse-mosquitto@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4'
+          MQTT_NAME='ring-mqtt-lab-mqtt'
+          ENTITY_UNIQUE_ID='ring_mqtt_lab_motion'
+          ENTITY_CONFIG_TOPIC='homeassistant/binary_sensor/ring_mqtt_lab_motion/config'
+          ENTITY_STATE_TOPIC='lab/ring_mqtt/motion/state'
+          CUSTOM_ENTITY_ID='binary_sensor.ring_mqtt_lab_entity'
+          CUSTOM_ENTITY_NAME='Ring MQTT Lab Custom'
+          ENTITY_SNAPSHOT='/tmp/ring-mqtt-entity-snapshot.json'
+          ENTITY_PY='/tmp/ring-mqtt-entity.py'
 
           FAILED=0
           PHASE_NAME='boot'
@@ -146,6 +155,11 @@ jobs:
               printf '\n--- app log tail ---\n'
               docker logs "$CONTAINER" --tail 80 2>&1 |
                   sed -E 's#(mqtts?://)[^@[:space:]]*@#\1***@#g'
+              printf '\n--- Core log tail ---\n'
+              docker logs homeassistant --tail 80 2>&1 |
+                  sed -E 's#(mqtts?://)[^@[:space:]]*@#\1***@#g'
+              printf '\n--- broker log tail ---\n'
+              docker logs "$MQTT_NAME" --tail 40 2>&1
               printf '\n--- store clone ---\n'
               sup_git rev-parse HEAD 2>&1
               sup_git status --short 2>&1 | head -20
@@ -319,6 +333,37 @@ jobs:
                   [ "$(date +%s)" -lt "$deadline" ] || return 1
                   sleep 3
               done
+          }
+
+          entity_py() { docker exec -i homeassistant python3 - "$@" < "$ENTITY_PY"; }
+
+          mqtt_pub() {
+              docker exec -i "$MQTT_NAME" mosquitto_pub -h 127.0.0.1 -p 1883 "$@"
+          }
+
+          mqtt_state() { printf 'ON' | mqtt_pub -t "$ENTITY_STATE_TOPIC" -r -s; }
+
+          broker_address() {
+              docker inspect -f '{{(index .NetworkSettings.Networks "hassio").IPAddress}}' "$MQTT_NAME"
+          }
+
+          wait_snapshot() {
+              attempt=0
+              while [ "$attempt" -lt 30 ]; do
+                  if entity_py check "$1" >/dev/null 2>&1; then
+                      return 0
+                  fi
+                  attempt=$((attempt + 1))
+                  sleep 1
+              done
+              return 1
+          }
+
+          friendly_contains_custom() {
+              case "$1" in
+                  *"$CUSTOM_ENTITY_NAME"*) return 0 ;;
+                  *) return 1 ;;
+              esac
           }
 
           # readiness-probe-begin
@@ -499,8 +544,390 @@ jobs:
           evidence data baseline-digest "$BASELINE_DATA"
           evidence data baseline-dir-mode "$BASELINE_DIR_MODE"
           evidence data baseline-state-mode "$BASELINE_STATE_MODE"
-          evidence entities status 'omitted-separate-stage'
           gate start-baseline
+          phase_done
+
+          phase entity-broker
+          printf 'listener 1883 0.0.0.0\nallow_anonymous true\npersistence false\nlog_dest stdout\n' \
+              >/tmp/ring-mqtt-lab-mosquitto.conf
+          chmod 644 /tmp/ring-mqtt-lab-mosquitto.conf
+          timeout 180 docker pull "$MQTT_IMAGE" >/tmp/broker-pull.log 2>&1 ||
+              fail "broker image pull failed: $(tail -n 20 /tmp/broker-pull.log)"
+          image_digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$MQTT_IMAGE" |
+              grep -Fx "$MQTT_IMAGE" | head -1)
+          assert_eq "$image_digest" "$MQTT_IMAGE" 'broker image digest'
+          architecture=$(docker image inspect --format '{{.Architecture}}' "$MQTT_IMAGE")
+          assert_eq "$architecture" amd64 'broker image architecture'
+          docker rm -f "$MQTT_NAME" >/dev/null 2>&1 || true
+          docker run -d --name "$MQTT_NAME" --restart unless-stopped --network hassio \
+              -v /tmp/ring-mqtt-lab-mosquitto.conf:/mosquitto/config/mosquitto.conf:ro \
+              "$MQTT_IMAGE" >/dev/null || fail 'broker container failed to start'
+          attempt=0
+          while [ "$attempt" -lt 60 ]; do
+              if printf 'ready' | docker exec -i "$MQTT_NAME" mosquitto_pub \
+                  -h 127.0.0.1 -p 1883 -t lab/ready -s 2>/dev/null; then
+                  break
+              fi
+              attempt=$((attempt + 1))
+              sleep 1
+          done
+          [ "$attempt" -lt 60 ] || fail 'broker did not accept a publish'
+          broker_version=$(docker exec "$MQTT_NAME" /usr/sbin/mosquitto -h 2>&1 | head -1)
+          printf '%s\n' "$broker_version" | grep -Fq '2.1.4' ||
+              fail "unexpected broker version: $broker_version"
+          published_ports=$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$MQTT_NAME")
+          case "$published_ports" in
+              '{}'|'null'|'') ;;
+              *) fail "broker publishes host ports: $published_ports" ;;
+          esac
+          broker=$(broker_address)
+          [ -n "$broker" ] || fail 'broker has no hassio address'
+          if ! docker exec -i homeassistant python3 - "$broker" <<'PY'
+          import socket
+          import sys
+
+          socket.create_connection((sys.argv[1], 1883), 5).close()
+          print('core broker reachable')
+          PY
+          then
+              fail 'Core cannot reach the broker'
+          fi
+          if ! docker exec -i "$CONTAINER" node - "$broker" <<'JS'
+          const net = require('net')
+          const socket = net.connect(1883, process.argv[2], () => {
+              console.log('app broker reachable')
+              socket.end()
+          })
+          socket.on('error', (error) => {
+              console.error(error.message)
+              process.exit(1)
+          })
+          JS
+          then
+              fail 'the app cannot reach the broker'
+          fi
+          evidence broker image "$MQTT_IMAGE"
+          evidence broker architecture "$architecture"
+          evidence broker address "$broker"
+          evidence broker version "$broker_version"
+          evidence broker core-reachable true
+          evidence broker app-reachable true
+          gate entity-broker
+          phase_done
+
+          phase entity-setup
+          cat > "$ENTITY_PY" <<'ENTITY_PY'
+          #!/usr/bin/env python3
+          """Synthetic Core MQTT and entity-registry gate.
+
+          Runs inside the Home Assistant Core container and uses the Supervisor Core API
+          Unix socket. The socket authenticates as the Supervisor user (admin), so HTTP
+          and WebSocket calls need no bearer token.
+          """
+          import asyncio
+          import json
+          import os
+          import sys
+
+          import aiohttp
+
+          SOCKET = os.environ["SUPERVISOR_CORE_API_SOCKET"]
+          BASE = "http://localhost"
+          UNIQUE_ID = "ring_mqtt_lab_motion"
+          CUSTOM_ENTITY_ID = "binary_sensor.ring_mqtt_lab_entity"
+          CUSTOM_NAME = "Ring MQTT Lab Custom"
+          MUTATED_ENTITY_ID = "binary_sensor.ring_mqtt_lab_mutated"
+          MUTATED_NAME = "Ring MQTT Lab Mutated"
+
+          # entity-logic-begin
+          SNAPSHOT_KEYS = (
+              "unique_id",
+              "entity_id",
+              "name",
+              "friendly_name",
+              "state",
+              "matches",
+              "duplicates",
+          )
+
+
+          def diff_snapshot(expected, actual):
+              differences = []
+              for key in SNAPSHOT_KEYS:
+                  if expected.get(key) != actual.get(key):
+                      differences.append(
+                          f"{key}: expected {expected.get(key)!r}, got {actual.get(key)!r}"
+                      )
+              return differences
+          # entity-logic-end
+
+
+          async def request(session, method, path, data=None):
+              async with session.request(method, BASE + path, json=data) as response:
+                  body = await response.text()
+                  if response.status not in (200, 201):
+                      raise RuntimeError(f"{method} {path} -> HTTP {response.status}: {body[:400]}")
+                  return json.loads(body) if body else None
+
+
+          async def ws_command(session, payload):
+              async with session.ws_connect(BASE + "/api/websocket") as websocket:
+                  hello = await websocket.receive_json()
+                  if hello.get("type") != "auth_ok":
+                      raise RuntimeError(f"websocket auth failed: {hello}")
+                  await websocket.send_json({"id": 1, **payload})
+                  while True:
+                      message = await websocket.receive_json()
+                      if message.get("id") != 1:
+                          continue
+                      if not message.get("success"):
+                          raise RuntimeError(f"websocket command failed: {message}")
+                      return message.get("result")
+
+
+          async def registry_entries(session):
+              return await ws_command(session, {"type": "config/entity_registry/list"})
+
+
+          def matching(entries):
+              return [entry for entry in entries if entry.get("unique_id") == UNIQUE_ID]
+
+
+          async def current_snapshot(session):
+              entries = matching(await registry_entries(session))
+              entry = entries[0] if entries else {}
+              entity_id = entry.get("entity_id")
+              state = {}
+              if entity_id:
+                  try:
+                      state = await request(session, "GET", f"/api/states/{entity_id}")
+                  except RuntimeError:
+                      state = {}
+              matches = len(entries)
+              return {
+                  "unique_id": UNIQUE_ID,
+                  "entity_id": entity_id,
+                  "name": entry.get("name"),
+                  "friendly_name": (state.get("attributes") or {}).get("friendly_name"),
+                  "state": state.get("state"),
+                  "matches": matches,
+                  "duplicates": max(0, matches - 1),
+              }
+
+
+          async def update_entity(session, new_entity_id, name):
+              entries = matching(await registry_entries(session))
+              if len(entries) != 1:
+                  raise RuntimeError(
+                      f"expected exactly one entity for {UNIQUE_ID}, found {len(entries)}"
+                  )
+              await ws_command(
+                  session,
+                  {
+                      "type": "config/entity_registry/update",
+                      "entity_id": entries[0]["entity_id"],
+                      "new_entity_id": new_entity_id,
+                      "name": name,
+                  },
+              )
+
+
+          async def configure(session, broker):
+              entries = await request(session, "GET", "/api/config/config_entries/entry")
+              mqtt = [entry for entry in entries if entry.get("domain") == "mqtt"]
+              if mqtt:
+                  raise RuntimeError(f"an MQTT config entry already exists: {mqtt[0].get('entry_id')}")
+              flow = await request(
+                  session, "POST", "/api/config/config_entries/flow", {"handler": "mqtt"}
+              )
+              if flow.get("type") == "menu":
+                  flow = await request(
+                      session,
+                      "POST",
+                      f"/api/config/config_entries/flow/{flow['flow_id']}",
+                      {"next_step_id": "broker"},
+                  )
+              if flow.get("type") != "form" or flow.get("step_id") != "broker":
+                  raise RuntimeError(f"unexpected MQTT flow result: {flow}")
+              result = await request(
+                  session,
+                  "POST",
+                  f"/api/config/config_entries/flow/{flow['flow_id']}",
+                  {
+                      "broker": broker,
+                      "port": 1883,
+                      "protocol": "3.1.1",
+                      "other_settings": {
+                          "set_client_cert": False,
+                          "set_ca_cert": "off",
+                          "transport": "tcp",
+                      },
+                  },
+              )
+              if result.get("type") != "create_entry":
+                  raise RuntimeError(f"MQTT flow did not create an entry: {result}")
+              entry = result.get("result") or {}
+              print(
+                  json.dumps(
+                      {
+                          "entry_id": entry.get("entry_id") or result.get("flow_id"),
+                          "title": result.get("title"),
+                      }
+                  )
+              )
+
+
+          async def refresh(session, entity_id):
+              await request(
+                  session,
+                  "POST",
+                  "/api/services/homeassistant/update_entity",
+                  {"entity_id": entity_id},
+              )
+
+
+          async def wait_entity(session, timeout):
+              deadline = asyncio.get_running_loop().time() + timeout
+              while True:
+                  entries = matching(await registry_entries(session))
+                  if len(entries) == 1:
+                      print(
+                          json.dumps(
+                              {
+                                  "entity_id": entries[0]["entity_id"],
+                                  "name": entries[0].get("name"),
+                              }
+                          )
+                      )
+                      return
+                  if len(entries) > 1:
+                      raise RuntimeError(f"duplicate entities for {UNIQUE_ID}: {len(entries)}")
+                  if asyncio.get_running_loop().time() >= deadline:
+                      raise RuntimeError(f"entity {UNIQUE_ID} did not appear within {timeout}s")
+                  await asyncio.sleep(2)
+
+
+          async def main():
+              if len(sys.argv) < 2:
+                  raise SystemExit("usage: entity_registry.py <mode> [...]")
+              mode = sys.argv[1]
+              connector = aiohttp.UnixConnector(path=SOCKET)
+              async with aiohttp.ClientSession(connector=connector) as session:
+                  if mode == "configure":
+                      await configure(session, sys.argv[2])
+                  elif mode == "wait":
+                      await wait_entity(session, int(sys.argv[2]) if len(sys.argv) > 2 else 120)
+                  elif mode == "rename":
+                      await update_entity(session, sys.argv[2], sys.argv[3])
+                  elif mode == "refresh":
+                      await refresh(session, sys.argv[2])
+                  elif mode == "snapshot":
+                      print(json.dumps(await current_snapshot(session), sort_keys=True))
+                  elif mode == "check":
+                      expected = json.loads(sys.argv[2])
+                      actual = await current_snapshot(session)
+                      differences = diff_snapshot(expected, actual)
+                      print(json.dumps(actual, sort_keys=True))
+                      if differences:
+                          print(
+                              "\n".join(f"ENTITY-DIFF {item}" for item in differences),
+                              file=sys.stderr,
+                          )
+                          raise SystemExit(1)
+                  elif mode == "mutate-name":
+                      await update_entity(session, CUSTOM_ENTITY_ID, MUTATED_NAME)
+                  elif mode == "restore-name":
+                      await update_entity(session, CUSTOM_ENTITY_ID, CUSTOM_NAME)
+                  elif mode == "mutate-entity":
+                      await update_entity(session, MUTATED_ENTITY_ID, CUSTOM_NAME)
+                  elif mode == "restore-entity":
+                      await update_entity(session, CUSTOM_ENTITY_ID, CUSTOM_NAME)
+                  else:
+                      raise SystemExit(f"unknown mode {mode}")
+
+
+          if __name__ == "__main__":
+              asyncio.run(main())
+          ENTITY_PY
+
+          configured=$(entity_py configure "$broker") ||
+              fail 'Core MQTT config entry failed'
+          entry_id=$(printf '%s' "$configured" | jq -r '.entry_id // empty')
+          [ -n "$entry_id" ] || fail "MQTT config entry has no id: $configured"
+          evidence mqtt entry "$entry_id"
+          cat > /tmp/ring-mqtt-lab-discovery.json <<'JSON'
+          {"unique_id":"ring_mqtt_lab_motion","name":"Lab Motion","state_topic":"lab/ring_mqtt/motion/state","device_class":"motion","payload_on":"ON","payload_off":"OFF","device":{"identifiers":["ring_mqtt_lab_bridge"],"name":"Ring MQTT Lab"}}
+          JSON
+          docker exec -i "$MQTT_NAME" mosquitto_pub -h 127.0.0.1 -p 1883 \
+              -t "$ENTITY_CONFIG_TOPIC" -r -s </tmp/ring-mqtt-lab-discovery.json ||
+              fail 'synthetic discovery publish failed'
+          mqtt_state || fail 'synthetic state publish failed'
+          entity_py wait 120 >/tmp/ring-mqtt-entity-wait.json ||
+              fail 'synthetic discovery entity did not register'
+          entity_py rename "$CUSTOM_ENTITY_ID" "$CUSTOM_ENTITY_NAME" ||
+              fail 'custom entity rename failed'
+          entity_py refresh "$CUSTOM_ENTITY_ID" >/dev/null 2>&1 || true
+          mqtt_state || fail 'state republish after rename failed'
+          snapshot=''
+          attempt=0
+          while [ "$attempt" -lt 60 ]; do
+              snapshot=$(entity_py snapshot) || fail 'cannot read the entity snapshot'
+              entity_name=$(printf '%s' "$snapshot" | jq -r '.name')
+              friendly_name=$(printf '%s' "$snapshot" | jq -r '.friendly_name')
+              if [ "$entity_name" = "$CUSTOM_ENTITY_NAME" ] && friendly_contains_custom "$friendly_name"; then
+                  break
+              fi
+              attempt=$((attempt + 1))
+              sleep 1
+          done
+          if [ "$(printf '%s' "$snapshot" | jq -r '.name')" != "$CUSTOM_ENTITY_NAME" ] ||
+              ! friendly_contains_custom "$(printf '%s' "$snapshot" | jq -r '.friendly_name')" ||
+              [ "$(printf '%s' "$snapshot" | jq -r '.friendly_name')" = 'Lab Motion' ]; then
+              printf 'ENTITY-SNAPSHOT %s\n' "$snapshot" >&2
+              printf 'ENTITY-WAIT %s\n' "$(cat /tmp/ring-mqtt-entity-wait.json 2>/dev/null)" >&2
+              fail 'custom friendly name did not become effective'
+          fi
+          printf '%s' "$snapshot" >"$ENTITY_SNAPSHOT"
+          assert_eq "$(printf '%s' "$snapshot" | jq -r '.unique_id')" "$ENTITY_UNIQUE_ID" \
+              'entity unique_id'
+          assert_eq "$(printf '%s' "$snapshot" | jq -r '.entity_id')" "$CUSTOM_ENTITY_ID" \
+              'entity id'
+          assert_eq "$(printf '%s' "$snapshot" | jq -r '.state')" on 'entity state'
+          assert_eq "$(printf '%s' "$snapshot" | jq -r '.matches')" 1 'entity match count'
+          assert_eq "$(printf '%s' "$snapshot" | jq -r '.duplicates')" 0 'entity duplicate count'
+          evidence entity unique-id "$ENTITY_UNIQUE_ID"
+          evidence entity entity-id "$CUSTOM_ENTITY_ID"
+          evidence entity name "$CUSTOM_ENTITY_NAME"
+          evidence entity friendly-name "$(printf '%s' "$snapshot" | jq -r '.friendly_name')"
+          evidence entity state "$(printf '%s' "$snapshot" | jq -r '.state')"
+          evidence entity matches 1
+          evidence entity duplicates 0
+          evidence entity baseline-digest "$(printf '%s' "$snapshot" | sha256sum | cut -d' ' -f1)"
+          gate entity-baseline
+          phase_done
+
+          phase entity-negative-control
+          entity_py mutate-name || fail 'negative name mutation failed'
+          mqtt_state || fail 'state publish after name mutation failed'
+          if entity_py check "$snapshot" >/dev/null 2>&1; then
+              fail 'entity assertion did not detect the name mutation'
+          fi
+          gate entity-negative-name
+          entity_py restore-name || fail 'name restore failed'
+          entity_py refresh "$CUSTOM_ENTITY_ID" >/dev/null 2>&1 || true
+          mqtt_state || fail 'state publish after name restore failed'
+          wait_snapshot "$snapshot" || fail 'entity assertion did not recover after name restore'
+          entity_py mutate-entity || fail 'negative entity-id mutation failed'
+          mqtt_state || fail 'state publish after entity-id mutation failed'
+          if entity_py check "$snapshot" >/dev/null 2>&1; then
+              fail 'entity assertion did not detect the entity_id mutation'
+          fi
+          gate entity-negative-entity-id
+          entity_py restore-entity || fail 'entity-id restore failed'
+          entity_py refresh "$CUSTOM_ENTITY_ID" >/dev/null 2>&1 || true
+          mqtt_state || fail 'state publish after entity-id restore failed'
+          wait_snapshot "$snapshot" || fail 'entity assertion did not recover after entity-id restore'
+          gate entity-negative-control
           phase_done
 
           phase backup-baseline
@@ -548,6 +975,17 @@ jobs:
           ready=$(wait_ready) || fail 'upgraded app did not become ready'
           printf '%s\n' "$ready"
           gate upgrade-candidate
+          phase_done
+
+          phase entity-after-upgrade
+          wait_snapshot "$snapshot" || fail 'entity registry changed across the app update'
+          upgrade_snapshot=$(entity_py snapshot) || fail 'cannot read the entity snapshot after upgrade'
+          baseline_digest=$(printf '%s' "$snapshot" | sha256sum | cut -d' ' -f1)
+          upgrade_digest=$(printf '%s' "$upgrade_snapshot" | sha256sum | cut -d' ' -f1)
+          assert_eq "$upgrade_digest" "$baseline_digest" 'entity snapshot after upgrade'
+          printf 'ENTITY-DIFF|baseline=%s|upgrade=%s|identical=true\n' "$baseline_digest" "$upgrade_digest"
+          evidence entity upgrade-digest "$upgrade_digest"
+          gate entity-upgrade
           phase_done
 
           phase diverge
@@ -603,6 +1041,17 @@ jobs:
           phase_done
           # restore-gates-end
 
+          phase entity-after-restore
+          wait_snapshot "$snapshot" || fail 'entity registry changed across the Supervisor restore'
+          restore_snapshot=$(entity_py snapshot) || fail 'cannot read the entity snapshot after restore'
+          baseline_digest=$(printf '%s' "$snapshot" | sha256sum | cut -d' ' -f1)
+          restore_digest=$(printf '%s' "$restore_snapshot" | sha256sum | cut -d' ' -f1)
+          assert_eq "$restore_digest" "$baseline_digest" 'entity snapshot after restore'
+          printf 'ENTITY-DIFF|baseline=%s|restore=%s|identical=true\n' "$baseline_digest" "$restore_digest"
+          evidence entity restore-digest "$restore_digest"
+          gate entity-restore
+          phase_done
+
           phase final
           assert_clone "$CANDIDATE_SHA" "$CANDIDATE_TREE" final
           assert_store_offer "$CANDIDATE_VERSION" stable final
@@ -611,7 +1060,8 @@ jobs:
           assert_eq "$(installed_field update_available)" true 'final update availability'
           assert_eq "$(docker ps -a --format '{{.Names}}' | grep -cx "$CONTAINER")" 1 'single app container'
           gate final-state
-          evidence entities status 'not-tested-omitted'
+          entity_py check "$snapshot" >/dev/null || fail 'entity registry changed before the final state'
+          gate entity-final
           printf '\nACCEPTANCE PASS\n'
           phase_done
           # guest-script-end

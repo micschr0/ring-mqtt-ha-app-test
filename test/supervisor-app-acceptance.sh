@@ -24,6 +24,7 @@ die() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
 extract guest-script-begin guest-script-end > "$work/guest.sh"
 extract logic-begin logic-end > "$work/logic.sh"
 extract restore-gates-begin restore-gates-end > "$work/restore.sh"
+extract entity-logic-begin entity-logic-end > "$work/entity_logic.py"
 
 bash -n "$work/guest.sh"
 if command -v shellcheck >/dev/null 2>&1; then
@@ -102,6 +103,71 @@ done
 grep -Fq 'ha backups restore "$BACKUP_SLUG" --app "$APP_ID"' "$work/restore.sh" ||
     die 'restore is not the app-scoped Supervisor restore'
 pass 'restore assertion ordering'
+
+python3 - "$work/entity_logic.py" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("entity_logic", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+base = {
+    "unique_id": "ring_mqtt_lab_motion",
+    "entity_id": "binary_sensor.ring_mqtt_lab_entity",
+    "name": "Ring MQTT Lab Custom",
+    "friendly_name": "Ring MQTT Lab Custom",
+    "state": "on",
+    "matches": 1,
+    "duplicates": 0,
+}
+assert module.diff_snapshot(base, dict(base)) == []
+for key, value in (
+    ("unique_id", "other"),
+    ("entity_id", "binary_sensor.other"),
+    ("name", "Other"),
+    ("friendly_name", "Other"),
+    ("state", "off"),
+    ("matches", 2),
+    ("duplicates", 1),
+):
+    changed = dict(base)
+    changed[key] = value
+    assert module.diff_snapshot(base, changed), key
+PY
+pass 'entity snapshot comparison'
+
+grep -Fq "eclipse-mosquitto@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4" "$work/guest.sh" ||
+    die 'broker image is not pinned by the expected digest'
+grep -Fq '"unique_id":"ring_mqtt_lab_motion"' "$work/guest.sh" ||
+    die 'synthetic discovery unique_id is missing'
+grep -Fq '"name":"Lab Motion"' "$work/guest.sh" ||
+    die 'synthetic discovery name is missing'
+grep -Fq "CUSTOM_ENTITY_ID='binary_sensor.ring_mqtt_lab_entity'" "$work/guest.sh" ||
+    die 'custom entity_id is missing'
+grep -Fq "CUSTOM_ENTITY_NAME='Ring MQTT Lab Custom'" "$work/guest.sh" ||
+    die 'custom friendly name is missing'
+pass 'entity fixture constants'
+
+line_of() {
+    grep -n -F "$1" "$work/guest.sh" | head -1 | cut -d: -f1
+}
+declare -A line
+for gate in start-baseline entity-baseline entity-negative-name entity-negative-entity-id \
+    upgrade-candidate entity-upgrade restored-ready entity-restore final-state entity-final; do
+    value=$(line_of "gate $gate")
+    [ -n "$value" ] || die "missing gate $gate"
+    line[$gate]=$value
+done
+(( line[start-baseline] < line[entity-baseline] )) || die 'entity baseline gate is too early'
+(( line[entity-baseline] < line[entity-negative-name] )) || die 'negative name gate is too early'
+(( line[entity-negative-name] < line[entity-upgrade] )) || die 'negative name gate is too late'
+(( line[entity-negative-entity-id] < line[entity-upgrade] )) || die 'negative entity gate is too late'
+(( line[upgrade-candidate] < line[entity-upgrade] )) || die 'entity upgrade gate is too early'
+(( line[restored-ready] < line[entity-restore] )) || die 'entity restore gate is too early'
+(( line[entity-restore] < line[final-state] )) || die 'entity restore gate is too late'
+(( line[final-state] < line[entity-final] )) || die 'entity final gate is too early'
+pass 'entity gate ordering'
 
 grep -Fxq 'permissions: {}' "$workflow" || die 'workflow permissions are not empty'
 grep -Fq 'branches: [verify/supervisor-app]' "$workflow" ||
