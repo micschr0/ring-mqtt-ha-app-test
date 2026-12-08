@@ -33,7 +33,7 @@ jobs:
           getfacl -p /dev/kvm
           sudo -n apt-get update
           sudo -n apt-get install -y --no-install-recommends \
-            qemu-system-x86=1:6.2+dfsg-2ubuntu6.31 qemu-utils=1:6.2+dfsg-2ubuntu6.31 \
+            qemu-system-x86=1:6.2+dfsg-2ubuntu6.32 qemu-utils=1:6.2+dfsg-2ubuntu6.32 \
             ovmf=2022.02-3ubuntu0.22.04.7
           dpkg-query -W qemu-system-x86 qemu-utils ovmf
           test -r /usr/share/ovmf/OVMF.fd
