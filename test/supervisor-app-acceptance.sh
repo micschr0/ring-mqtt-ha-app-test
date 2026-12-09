@@ -25,12 +25,16 @@ extract guest-script-begin guest-script-end > "$work/guest.sh"
 extract logic-begin logic-end > "$work/logic.sh"
 extract restore-gates-begin restore-gates-end > "$work/restore.sh"
 extract entity-logic-begin entity-logic-end > "$work/entity_logic.py"
+extract entity-script-begin entity-script-end > "$work/entity.py"
 
 bash -n "$work/guest.sh"
 if command -v shellcheck >/dev/null 2>&1; then
     shellcheck -s sh -x "$work/guest.sh"
 fi
 pass 'guest script syntax'
+
+python3 -m py_compile "$work/entity.py"
+pass 'entity helper syntax'
 
 REPO_URL='https://github.com/micschr0/ring-mqtt-ha-app-test'
 ORIGINAL_FETCH=
@@ -150,24 +154,60 @@ grep -Fq "CUSTOM_ENTITY_NAME='Ring MQTT Lab Custom'" "$work/guest.sh" ||
 pass 'entity fixture constants'
 
 line_of() {
-    grep -n -F "$1" "$work/guest.sh" | head -1 | cut -d: -f1
+    grep -n -Fx "$1" "$work/guest.sh" | head -1 | cut -d: -f1
 }
 declare -A line
-for gate in start-baseline entity-baseline entity-negative-name entity-negative-entity-id \
-    upgrade-candidate entity-upgrade restored-ready entity-restore final-state entity-final; do
+for gate in start-baseline media-helper-loopback media-helper media-helper-stop \
+    media-helper-restart entity-baseline entity-negative-name entity-negative-entity-id \
+    upgrade-candidate entity-upgrade restored-ready entity-restore core-backup core-diverge \
+    core-restore-command core-app-identity core-value-reverted core-entity-digest \
+    core-app-running final-state entity-final; do
     value=$(line_of "gate $gate")
     [ -n "$value" ] || die "missing gate $gate"
     line[$gate]=$value
 done
+(( line[start-baseline] < line[media-helper-loopback] )) || die 'media loopback gate is too early'
+(( line[media-helper-loopback] < line[media-helper] )) || die 'media helper gate is too early'
+(( line[media-helper] < line[media-helper-stop] )) || die 'media stop gate is too early'
+(( line[media-helper-stop] < line[media-helper-restart] )) || die 'media restart gate is too early'
+(( line[media-helper-restart] < line[entity-baseline] )) || die 'media restart gate is too late'
 (( line[start-baseline] < line[entity-baseline] )) || die 'entity baseline gate is too early'
 (( line[entity-baseline] < line[entity-negative-name] )) || die 'negative name gate is too early'
 (( line[entity-negative-name] < line[entity-upgrade] )) || die 'negative name gate is too late'
 (( line[entity-negative-entity-id] < line[entity-upgrade] )) || die 'negative entity gate is too late'
 (( line[upgrade-candidate] < line[entity-upgrade] )) || die 'entity upgrade gate is too early'
 (( line[restored-ready] < line[entity-restore] )) || die 'entity restore gate is too early'
-(( line[entity-restore] < line[final-state] )) || die 'entity restore gate is too late'
+(( line[entity-restore] < line[core-backup] )) || die 'core backup gate is too early'
+(( line[core-backup] < line[core-diverge] )) || die 'core divergence gate is too early'
+(( line[core-diverge] < line[core-restore-command] )) || die 'core restore gate is too early'
+(( line[core-restore-command] < line[core-app-identity] )) || die 'core identity gate is too early'
+(( line[core-app-identity] < line[core-value-reverted] )) || die 'core value gate is too early'
+(( line[core-value-reverted] < line[core-entity-digest] )) || die 'core digest gate is too early'
+(( line[core-entity-digest] < line[core-app-running] )) || die 'core running gate is too early'
+(( line[core-app-running] < line[final-state] )) || die 'core running gate is too late'
 (( line[final-state] < line[entity-final] )) || die 'entity final gate is too early'
 pass 'entity gate ordering'
+
+grep -Fq "ha backups new --name ring-mqtt-full-core" "$work/guest.sh" ||
+    die 'full Core backup is missing'
+if grep -Eq 'ha backups new --name ring-mqtt-full-core.*--app' "$work/guest.sh"; then
+    die 'the Core backup is filtered to one app instead of full'
+fi
+grep -Fq 'ha backups restore "$CORE_BACKUP_SLUG"' "$work/guest.sh" ||
+    die 'full Core restore is missing'
+if grep -Eq 'ha backups restore "\$CORE_BACKUP_SLUG".*--app' "$work/guest.sh"; then
+    die 'the Core restore is app-scoped instead of full'
+fi
+grep -Fq '.data.type' "$work/guest.sh" && grep -Fq "full backup type" "$work/guest.sh" ||
+    die 'the backup type is not asserted'
+grep -Fq 'input_text/create' "$work/guest.sh" ||
+    die 'the Core API change does not create an input helper'
+grep -Fq 'save_persistent_states' "$work/guest.sh" ||
+    die 'persistent Core state is not saved before the backup'
+if grep -Eq 'evidence[^|]*livestream|printf[^|]*LIVESTREAM_(USER|PASS)' "$work/guest.sh"; then
+    die 'the synthetic livestream credentials are written to the log'
+fi
+pass 'core backup and media gate wiring'
 
 grep -Fxq 'permissions: {}' "$workflow" || die 'workflow permissions are not empty'
 grep -Fq 'branches: [verify/supervisor-app]' "$workflow" ||
