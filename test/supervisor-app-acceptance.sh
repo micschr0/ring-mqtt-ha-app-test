@@ -166,11 +166,11 @@ for gate in start-baseline media-helper-loopback media-helper media-helper-stop 
     [ -n "$value" ] || die "missing gate $gate"
     line[$gate]=$value
 done
-(( line[start-baseline] < line[media-helper-loopback] )) || die 'media loopback gate is too early'
+(( line[upgrade-candidate] < line[media-helper-loopback] )) || die 'media loopback gate is too early'
 (( line[media-helper-loopback] < line[media-helper] )) || die 'media helper gate is too early'
 (( line[media-helper] < line[media-helper-stop] )) || die 'media stop gate is too early'
 (( line[media-helper-stop] < line[media-helper-restart] )) || die 'media restart gate is too early'
-(( line[media-helper-restart] < line[entity-baseline] )) || die 'media restart gate is too late'
+(( line[media-helper-restart] < line[entity-upgrade] )) || die 'media restart gate is too late'
 (( line[start-baseline] < line[entity-baseline] )) || die 'entity baseline gate is too early'
 (( line[entity-baseline] < line[entity-negative-name] )) || die 'negative name gate is too early'
 (( line[entity-negative-name] < line[entity-upgrade] )) || die 'negative name gate is too late'

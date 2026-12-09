@@ -667,94 +667,6 @@ jobs:
           gate start-baseline
           phase_done
 
-          phase media-helper
-          app_ip=$(container_ip) || fail 'cannot read the app container address'
-          [ -n "$app_ip" ] || fail 'app container has no address'
-          # Without a credential pair the production helper must bind loopback only.
-          docker exec -d "$CONTAINER" sh -c \
-              'exec env RING_RTSP_USER= RING_RTSP_PASS= /opt/ring-mqtt/ringstream/ringstream -daemon -control-url ws://127.0.0.1:51883/ringstream -rtsp-listen :8554 -ffmpeg ffmpeg >/tmp/ringstream-bare.log 2>&1'
-          wait_container_tcp 127.0.0.1 "$RTSP_PORT" 30 ||
-              fail 'ringstream did not listen on loopback without credentials'
-          bare_pid=$(media_helper_pid)
-          [ -n "$bare_pid" ] || fail 'ringstream process is missing without credentials'
-          if container_tcp "$app_ip" "$RTSP_PORT"; then
-              fail 'ringstream without credentials is reachable on the container address'
-          fi
-          evidence media helper-no-credentials-pid "$bare_pid"
-          evidence media helper-no-credentials-listen loopback-only
-          stop_media_helper || fail 'could not stop the credential-free ringstream'
-          gate media-helper-loopback
-          # The app's own Streamer starts the helper with the configured credential pair.
-          start_media_helper || fail 'ringstream did not start with synthetic credentials'
-          write_rtsp_probe
-          helper_pid=$(media_helper_pid)
-          [ -n "$helper_pid" ] || fail 'ringstream process is missing with credentials'
-          container_tcp "$app_ip" "$RTSP_PORT" ||
-              fail 'ringstream with credentials does not listen on the container address'
-          unauthenticated=$(rtsp_describe /lab-missing -) ||
-              fail 'unauthenticated RTSP DESCRIBE did not answer'
-          authenticated=$(rtsp_describe /lab-missing "$LIVESTREAM_USER:$LIVESTREAM_PASS") ||
-              fail 'authenticated RTSP DESCRIBE did not answer'
-          assert_eq "$unauthenticated" 401 'RTSP DESCRIBE without credentials'
-          assert_eq "$authenticated" 404 'RTSP DESCRIBE with credentials for an unknown camera'
-          if host_listens_8554; then
-              fail 'RTSP port is listening on the HAOS host'
-          fi
-          published=$(docker inspect -f '{{with index .NetworkSettings.Ports "8554/tcp"}}{{len .}}{{else}}0{{end}}' "$CONTAINER")
-          assert_eq "$published" 0 'app RTSP host bindings'
-          case "$(docker port "$CONTAINER" 2>/dev/null)" in
-              *8554*) fail 'app maps the RTSP port to the host' ;;
-          esac
-          evidence media helper-credentials-pid "$helper_pid"
-          evidence media helper-credentials-listen container-network
-          evidence media rtsp-unauthenticated 401
-          evidence media rtsp-authenticated 404
-          evidence media host-port published=false
-          gate media-helper
-          phase_done
-
-          phase media-helper-stop
-          timeout 300 ha apps stop "$APP_ID" --no-progress --raw-json >/tmp/stop-media.json 2>&1 ||
-              fail "media stop failed: $(tail -n 20 /tmp/stop-media.json)"
-          assert_eq "$(installed_field state)" stopped 'app state after media stop'
-          if docker inspect "$CONTAINER" >/dev/null 2>&1; then
-              fail 'app container still exists after the Supervisor stop'
-          fi
-          if [ -n "$(media_helper_pid)" ]; then
-              fail 'ringstream process still exists after the Supervisor stop'
-          fi
-          if host_listens_8554; then
-              fail 'RTSP port still listens on the HAOS host after the Supervisor stop'
-          fi
-          wait_container_tcp_closed 127.0.0.1 "$RTSP_PORT" 5 ||
-              fail 'RTSP port still answers after the Supervisor stop'
-          evidence media stop-container absent
-          evidence media stop-process absent
-          evidence media stop-port closed
-          gate media-helper-stop
-          phase_done
-
-          phase media-helper-restart
-          timeout 600 ha apps start "$APP_ID" --no-progress --raw-json >/tmp/restart-media.json 2>&1 ||
-              fail "media restart failed: $(tail -n 20 /tmp/restart-media.json)"
-          ready=$(wait_ready) || fail 'app did not become ready after the media restart'
-          printf '%s\n' "$ready"
-          assert_fork "$BASELINE_FORK" media-restart
-          start_media_helper || fail 'ringstream did not recover after the Supervisor restart'
-          write_rtsp_probe
-          helper_pid=$(media_helper_pid)
-          [ -n "$helper_pid" ] || fail 'ringstream process is missing after the Supervisor restart'
-          container_tcp "$(container_ip)" "$RTSP_PORT" ||
-              fail 'ringstream does not listen after the Supervisor restart'
-          restarted_status=$(rtsp_describe /lab-missing -) ||
-              fail 'RTSP DESCRIBE did not answer after the Supervisor restart'
-          assert_eq "$restarted_status" 401 'RTSP auth after the Supervisor restart'
-          evidence media restarted-helper-pid "$helper_pid"
-          evidence media restarted-listen container-network
-          evidence media restarted-rtsp-unauthenticated 401
-          gate media-helper-restart
-          phase_done
-
           phase entity-broker
           printf 'listener 1883 0.0.0.0\nallow_anonymous true\npersistence false\nlog_dest stdout\n' \
               >/tmp/ring-mqtt-lab-mosquitto.conf
@@ -1282,6 +1194,99 @@ jobs:
           ready=$(wait_ready) || fail 'upgraded app did not become ready'
           printf '%s\n' "$ready"
           gate upgrade-candidate
+          phase_done
+
+          phase media-helper
+          app_ip=$(container_ip) || fail 'cannot read the app container address'
+          [ -n "$app_ip" ] || fail 'app container has no address'
+          docker exec "$CONTAINER" test -x /opt/ring-mqtt/ringstream/ringstream ||
+              fail 'the v6 ringstream helper is missing from the app image'
+          # Without a credential pair the production helper must bind loopback only.
+          docker exec -d "$CONTAINER" sh -c \
+              'exec env RING_RTSP_USER= RING_RTSP_PASS= /opt/ring-mqtt/ringstream/ringstream -daemon -control-url ws://127.0.0.1:51883/ringstream -rtsp-listen :8554 -ffmpeg ffmpeg >/tmp/ringstream-bare.log 2>&1'
+          if ! wait_container_tcp 127.0.0.1 "$RTSP_PORT" 30; then
+              docker exec "$CONTAINER" cat /tmp/ringstream-bare.log 2>/dev/null || true
+              docker top "$CONTAINER" 2>/dev/null || true
+              fail 'ringstream did not listen on loopback without credentials'
+          fi
+          bare_pid=$(media_helper_pid)
+          [ -n "$bare_pid" ] || fail 'ringstream process is missing without credentials'
+          if container_tcp "$app_ip" "$RTSP_PORT"; then
+              fail 'ringstream without credentials is reachable on the container address'
+          fi
+          evidence media helper-no-credentials-pid "$bare_pid"
+          evidence media helper-no-credentials-listen loopback-only
+          stop_media_helper || fail 'could not stop the credential-free ringstream'
+          gate media-helper-loopback
+          # The app's own Streamer starts the helper with the configured credential pair.
+          start_media_helper || fail 'ringstream did not start with synthetic credentials'
+          write_rtsp_probe
+          helper_pid=$(media_helper_pid)
+          [ -n "$helper_pid" ] || fail 'ringstream process is missing with credentials'
+          container_tcp "$app_ip" "$RTSP_PORT" ||
+              fail 'ringstream with credentials does not listen on the container address'
+          unauthenticated=$(rtsp_describe /lab-missing -) ||
+              fail 'unauthenticated RTSP DESCRIBE did not answer'
+          authenticated=$(rtsp_describe /lab-missing "$LIVESTREAM_USER:$LIVESTREAM_PASS") ||
+              fail 'authenticated RTSP DESCRIBE did not answer'
+          assert_eq "$unauthenticated" 401 'RTSP DESCRIBE without credentials'
+          assert_eq "$authenticated" 404 'RTSP DESCRIBE with credentials for an unknown camera'
+          if host_listens_8554; then
+              fail 'RTSP port is listening on the HAOS host'
+          fi
+          published=$(docker inspect -f '{{with index .NetworkSettings.Ports "8554/tcp"}}{{len .}}{{else}}0{{end}}' "$CONTAINER")
+          assert_eq "$published" 0 'app RTSP host bindings'
+          case "$(docker port "$CONTAINER" 2>/dev/null)" in
+              *8554*) fail 'app maps the RTSP port to the host' ;;
+          esac
+          evidence media helper-credentials-pid "$helper_pid"
+          evidence media helper-credentials-listen container-network
+          evidence media rtsp-unauthenticated 401
+          evidence media rtsp-authenticated 404
+          evidence media host-port published=false
+          gate media-helper
+          phase_done
+
+          phase media-helper-stop
+          timeout 300 ha apps stop "$APP_ID" --no-progress --raw-json >/tmp/stop-media.json 2>&1 ||
+              fail "media stop failed: $(tail -n 20 /tmp/stop-media.json)"
+          assert_eq "$(installed_field state)" stopped 'app state after media stop'
+          if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+              fail 'app container still exists after the Supervisor stop'
+          fi
+          if [ -n "$(media_helper_pid)" ]; then
+              fail 'ringstream process still exists after the Supervisor stop'
+          fi
+          if host_listens_8554; then
+              fail 'RTSP port still listens on the HAOS host after the Supervisor stop'
+          fi
+          wait_container_tcp_closed 127.0.0.1 "$RTSP_PORT" 5 ||
+              fail 'RTSP port still answers after the Supervisor stop'
+          evidence media stop-container absent
+          evidence media stop-process absent
+          evidence media stop-port closed
+          gate media-helper-stop
+          phase_done
+
+          phase media-helper-restart
+          timeout 600 ha apps start "$APP_ID" --no-progress --raw-json >/tmp/restart-media.json 2>&1 ||
+              fail "media restart failed: $(tail -n 20 /tmp/restart-media.json)"
+          ready=$(wait_ready) || fail 'app did not become ready after the media restart'
+          printf '%s\n' "$ready"
+          assert_fork "$CANDIDATE_FORK" media-restart
+          start_media_helper || fail 'ringstream did not recover after the Supervisor restart'
+          write_rtsp_probe
+          helper_pid=$(media_helper_pid)
+          [ -n "$helper_pid" ] || fail 'ringstream process is missing after the Supervisor restart'
+          container_tcp "$(container_ip)" "$RTSP_PORT" ||
+              fail 'ringstream does not listen after the Supervisor restart'
+          restarted_status=$(rtsp_describe /lab-missing -) ||
+              fail 'RTSP DESCRIBE did not answer after the Supervisor restart'
+          assert_eq "$restarted_status" 401 'RTSP auth after the Supervisor restart'
+          evidence media restarted-helper-pid "$helper_pid"
+          evidence media restarted-listen container-network
+          evidence media restarted-rtsp-unauthenticated 401
+          gate media-helper-restart
           phase_done
 
           phase entity-after-upgrade
