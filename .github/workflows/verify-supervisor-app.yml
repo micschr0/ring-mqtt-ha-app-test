@@ -1388,6 +1388,12 @@ jobs:
           [ -n "$CORE_ENTITY" ] || fail 'the Core input_text entity did not appear'
           assert_eq "$CORE_VALUE" "$CORE_STATE_BEFORE" 'Core helper initial value'
           entity_py core-save >/dev/null || fail 'could not save Core persistent states'
+          attempt=0
+          until docker exec homeassistant grep -Fq "$CORE_ENTITY_NAME" /config/.storage/input_text 2>/dev/null; do
+              attempt=$((attempt + 1))
+              [ "$attempt" -lt 30 ] || fail 'the Core helper was not persisted before the backup'
+              sleep 1
+          done
           CORE_SNAPSHOT=$(entity_py snapshot) || fail 'cannot read the entity snapshot before the full backup'
           CORE_SNAPSHOT_DIGEST=$(printf '%s' "$CORE_SNAPSHOT" | sha256sum | cut -d' ' -f1)
           CORE_SNAPSHOT_MATCHES=$(printf '%s' "$CORE_SNAPSHOT" | jq -r '.matches')

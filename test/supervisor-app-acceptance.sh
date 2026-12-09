@@ -204,6 +204,8 @@ grep -Fq 'input_text/create' "$work/guest.sh" ||
     die 'the Core API change does not create an input helper'
 grep -Fq 'save_persistent_states' "$work/guest.sh" ||
     die 'persistent Core state is not saved before the backup'
+grep -Fq '/config/.storage/input_text' "$work/guest.sh" ||
+    die 'the Core helper storage is not flushed before the backup'
 if grep -Eq 'evidence[^|]*livestream|printf[^|]*LIVESTREAM_(USER|PASS)' "$work/guest.sh"; then
     die 'the synthetic livestream credentials are written to the log'
 fi
