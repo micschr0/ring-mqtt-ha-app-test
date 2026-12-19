@@ -1,8 +1,8 @@
-# Ring-MQTT 2026.12.8 – AMD64-Kandidat
+# Ring-MQTT 2026.12.8 – AMD64-App
 
-Diese Anleitung beschreibt den unveröffentlichten v6-Kandidaten. Unter der öffentlichen Repository-URL bleibt `2026.12.7` bis zur Freigabe auf v5.
+Diese Anleitung beschreibt die veröffentlichte v6-App `2026.12.8`. Die frühere v5-Vorschau `2026.12.7` dient als Upgrade-Baseline. Eine separate Frischinstallation von `2026.12.8` und die Abnahme für Ring und Medien stehen aus.
 
-Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein vollständiger isolierter AMD64-Image-Build, ein Start aus diesem Image und die Abnahme auf HA OS stehen aus.
+Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket.
 
 ## Erstinstallation
 
@@ -15,7 +15,7 @@ Erforderlich ist ein stabiler **Supervisor ab `2026.12.0`** mit App-Socket. Ein 
 
 ## Update von 2026.12.1
 
-Für eine bestehende Installation von der Repository-URL ohne `#amd64-preview` ist dies ein Update derselben App. Es ist nur für AMD64 mit stabilem Supervisor ab `2026.12.0` vorgesehen; der Upgrade-Pfad ist noch ungeprüft. Vor dem Update ein verschlüsseltes Backup von App und Konfiguration außerhalb des Hosts sichern.
+Für eine bestehende Installation von der Repository-URL ohne `#amd64-preview` ist dies ein Update derselben App. Es ist nur für AMD64 mit stabilem Supervisor ab `2026.12.0` vorgesehen; der Upgrade-Pfad von `2026.12.7` ist im isolierten Supervisor-Gast belegt. Vor dem Update ein verschlüsseltes Backup von App und Konfiguration außerhalb des Hosts sichern.
 
 - Wenn `mqtt_url` noch `auto_hostname` enthält, bei Verwendung des lokalen Mosquitto-Diensts den Host durch `core-mosquitto:1883` ersetzen. Die Standard-URL ist `mqtt://auto_username:auto_password@core-mosquitto:1883`. Für externe Broker gilt die unten beschriebene TLS-Konfiguration.
 - Die alte `branch: dev`-Variante und der Legacy-Ingress-Zugang entfallen. Wer darauf angewiesen ist, sollte vorerst bei der vorhandenen Version bleiben. Die neuen Standardwerte ersetzen gespeicherte Einstellungen nicht automatisch.
@@ -41,7 +41,7 @@ MQTT-Entitäten können reale Gerätebefehle senden. Vor dem Test auf passende A
 
 Falls ein zuvor eingesetzter Build den Alarmcode in einer Retain-Nachricht für die Alarm-Discovery gespeichert hat, vor der Migration den alten Sender stoppen und die betroffenen Alarmsteuerungen und Automationen außer Betrieb lassen. Die [Migrationsanleitung des gepinnten Forks](https://github.com/micschr0/ring-mqtt/blob/960b199afd02e36aa1d8c4badbde92807a92fe54/README.md#migrating-retained-alarm-discovery) beschreibt, wie sichere Discovery-Ersatzmeldungen geprüft, gegebenenfalls nur die betroffenen Topics geleert und zuvor gespeicherte Codes geändert werden. Der v5-Fork aus `2026.12.7` veröffentlichte Discovery ohne Retain.
 
-Mit konfiguriertem `disarm_code` verlangt Home Assistant den Code weiterhin. Direkte MQTT-Clients müssen `{"action":"DISARM","code":"<konfigurierter Code>"}` **ohne Retain** senden. `code` ist eine Zeichenkette, auch bei führenden Nullen. Ohne konfigurierten Code funktioniert weiterhin die einfache Nachricht `DISARM`, ebenfalls ohne Retain. Der v6-Kandidat ignoriert alte Retain-Befehle; solche Nachrichten bleiben bis zur gezielten Bereinigung im Broker.
+Mit konfiguriertem `disarm_code` verlangt Home Assistant den Code weiterhin. Direkte MQTT-Clients müssen `{"action":"DISARM","code":"<konfigurierter Code>"}` **ohne Retain** senden. `code` ist eine Zeichenkette, auch bei führenden Nullen. Ohne konfigurierten Code funktioniert weiterhin die einfache Nachricht `DISARM`, ebenfalls ohne Retain. Die v6-App ignoriert alte Retain-Befehle; solche Nachrichten bleiben bis zur gezielten Bereinigung im Broker.
 
 ## Kamera und Aufnahmen
 

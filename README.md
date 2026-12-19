@@ -1,6 +1,6 @@
 # Ring-MQTT für Home Assistant
 
-Unveröffentlichter v6-Kandidat `2026.12.8` für **AMD64** und Supervisor ab `2026.12.0`. `stage: stable` gehört zum Kandidatenpaket; die Stable-Abnahme steht aus. Das öffentliche App-Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` liefert weiterhin die v5-Vorschau `2026.12.7`.
+Veröffentlichte v6-App `2026.12.8` für **AMD64** und Supervisor ab `2026.12.0`. `stage: stable`; manueller Start. Eine separate Frischinstallation von `2026.12.8` und die Abnahme für Ring und Medien stehen aus. Das App-Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` liefert diese Version.
 
 ## Quelle und Build
 
@@ -12,7 +12,7 @@ Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, `ringstream` aus dem Fo
 
 Ab `2026.12.7` enthält `stream_Source` keine Zugangsdaten mehr. Bestehende [Live- und Aufnahmekameras](ring-mqtt/DOCS.md#kamera-und-aufnahmen) auf getrennte Anmeldefelder umstellen.
 
-Die Repository-URL und der App-Slug bleiben gleich. Der Upgrade-Pfad für bestehende AMD64-Installationen ist noch ungeprüft. Beim Wechsel von `2026.12.1` gelten die [Hinweise zu Kompatibilität, MQTT und Backup](ring-mqtt/DOCS.md#update-von-2026121). Für `aarch64`, `armhf` und `armv7` wird diese Version nicht angeboten.
+Die Repository-URL und der App-Slug bleiben gleich. Der Upgrade-Pfad von `2026.12.7` ist im isolierten Supervisor-Gast belegt; die Abnahme für Ring und Medien steht aus. Beim Wechsel von `2026.12.1` gelten die [Hinweise zu Kompatibilität, MQTT und Backup](ring-mqtt/DOCS.md#update-von-2026121). Für `aarch64`, `armhf` und `armv7` wird diese Version nicht angeboten.
 
 Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und den Prüfstand.
 
