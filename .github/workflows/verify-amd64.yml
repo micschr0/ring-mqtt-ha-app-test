@@ -62,18 +62,22 @@ jobs:
           fi
           grep -Fxq "ARG BUILD_VERSION=$version" <<< "$recipe" ||
               fail 'The Dockerfile and app manifest versions differ.'
+          if grep -Eq '^[[:blank:]]*USER[[:blank:]]' <<< "$recipe"; then
+              fail 'Expected the app image to run as the base image default root without a USER instruction.'
+          fi
 
           package_tree=$(git rev-parse "$GITHUB_SHA:ring-mqtt")
           tag=ring-mqtt-app-smoke:"$GITHUB_SHA"
           git archive --format=tar "$GITHUB_SHA:ring-mqtt" |
               docker buildx build --platform linux/amd64 --load --pull --provenance=false \
-                  --build-arg "BUILD_VERSION=$version" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+                  --build-arg "BUILD_VERSION=$version" --build-arg "BUILD_REVISION=$GITHUB_SHA" \
                   --tag "$tag" -
 
           image=$(docker image inspect --format '{{.Id}}' "$tag")
-          labels=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "io.hass.type"}} {{index .Config.Labels "io.hass.version"}} {{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
-          test "$labels" = "linux/amd64 addon $version https://github.com/micschr0/ring-mqtt-ha-app-test $GITHUB_SHA" ||
-              fail "Unexpected add-on image identity: $labels"
+          labels=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "io.hass.type"}} {{index .Config.Labels "io.hass.name"}} {{index .Config.Labels "io.hass.description"}} {{index .Config.Labels "io.hass.version"}} {{index .Config.Labels "io.hass.arch"}} {{index .Config.Labels "org.opencontainers.image.title"}} {{index .Config.Labels "org.opencontainers.image.description"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.licenses"}} {{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+          expected_labels="linux/amd64 app Ring-MQTT Connect Ring devices to Home Assistant over MQTT. $version amd64 Ring-MQTT Connect Ring devices to Home Assistant over MQTT. $version MIT https://github.com/micschr0/ring-mqtt-ha-app-test $GITHUB_SHA"
+          test "$labels" = "$expected_labels" ||
+              fail "Unexpected app image identity: $labels"
           test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")" = '["node","supervisor.mjs"]' ||
               fail 'Expected the bundled Node Supervisor launcher as the image entrypoint.'
           printf 'Built %s: %s\n' "$image" "$labels"
@@ -169,6 +173,19 @@ jobs:
               sleep 1
           done
           "$ready" || fail 'The app did not return its unauthenticated Ring state through synthetic HA ingress.'
+          response_headers=$("${ingress[@]}" "${admin[@]}" --dump-header - --output /dev/null --fail http://172.30.32.3:55123/get-state)
+          for header in \
+              'cache-control: no-store' \
+              'x-content-type-options: nosniff' \
+              'referrer-policy: no-referrer' \
+              'x-frame-options: SAMEORIGIN' \
+              'permissions-policy: camera=(), microphone=(), geolocation=()'; do
+              grep -Fiq -- "$header" <<< "$response_headers" ||
+                  fail "Missing HTTP security header: $header"
+          done
+          if grep -Fiq -- 'x-powered-by:' <<< "$response_headers"; then
+              fail 'The app exposed the X-Powered-By header.'
+          fi
           test "$("${ingress[@]}" --output /dev/null --write-out '%{http_code}' http://172.30.32.3:55123/get-state)" = 403 ||
               fail 'The app did not reject ingress without a Supervisor identity.'
           login_page=$("${ingress[@]}" "${admin[@]}" --fail http://172.30.32.3:55123/)

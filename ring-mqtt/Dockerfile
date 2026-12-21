@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM docker.io/library/node:24.23.0-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 
 WORKDIR /opt/ring-mqtt
@@ -69,9 +70,17 @@ RUN set -eu; \
     done; \
     rm "$encoders"
 ARG BUILD_VERSION=2026.12.8
-LABEL io.hass.type="addon" \
-      io.hass.name="Ring-MQTT (AMD64-Vorschau)" \
+ARG BUILD_REVISION=unknown
+LABEL io.hass.type="app" \
+      io.hass.name="Ring-MQTT" \
+      io.hass.description="Connect Ring devices to Home Assistant over MQTT." \
       io.hass.version="${BUILD_VERSION}" \
-      org.opencontainers.image.source="https://github.com/micschr0/ring-mqtt-ha-app-test"
-COPY supervisor.mjs ./
+      io.hass.arch="amd64" \
+      org.opencontainers.image.title="Ring-MQTT" \
+      org.opencontainers.image.description="Connect Ring devices to Home Assistant over MQTT." \
+      org.opencontainers.image.version="${BUILD_VERSION}" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/micschr0/ring-mqtt-ha-app-test" \
+      org.opencontainers.image.revision="${BUILD_REVISION}"
+COPY supervisor.mjs web-hardening.mjs ./
 ENTRYPOINT ["node", "supervisor.mjs"]

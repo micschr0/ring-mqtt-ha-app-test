@@ -61,7 +61,11 @@ jobs:
             --target "$RUNNER_TEMP/schema-python" \
             -r test/requirements-supervisor-schema.txt
           PYTHONPATH="$RUNNER_TEMP/schema-python" python3 test/supervisor-schema.py
-      - name: Run Node launcher and startup tests with the pinned fork fixture
+      - name: Verify build-context and secret exclusions
+        run: bash test/check-build-context.sh
+      - name: Run OCI verifier unit tests
+        run: python3 test/test_verify_oci.py -v
+      - name: Run Node launcher, startup and fork security tests with the pinned fork fixture
         run: bash test/fork-fixture.sh
       - name: Run supervisor app acceptance logic tests
         run: bash test/supervisor-app-acceptance.sh

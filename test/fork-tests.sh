@@ -68,8 +68,9 @@ cd "$work/src"
 printf '\n== npm ci --ignore-scripts ==\n'
 npm ci --ignore-scripts
 
-printf '\n== npm audit --omit=dev ==\n'
+printf '\n== npm audit --omit=dev and signatures ==\n'
 npm audit --omit=dev
+npm audit signatures
 
 printf '\n== node --test ==\n'
 if [[ -z ${CHROME_BIN:-} ]]; then
