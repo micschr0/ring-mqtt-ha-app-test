@@ -1,8 +1,8 @@
 # Ring-MQTT 2026.12.8 App Documentation
 
-This guide describes the v6 **Ring-MQTT (AMD64-Vorschau)** app `2026.12.8`. The app is source-only: Supervisor builds it from the repository package during install and update. The earlier `2026.12.7` preview is a supporting upgrade baseline; a fresh installation and real Ring/media acceptance for `2026.12.8` remain open. See [Release evidence](../docs/RELEASE.md) and [Test report](../docs/TEST-REPORT.md).
+This guide describes the v6 **Ring-MQTT (AMD64-Vorschau)** app `2026.12.8` consolidation candidate. The app is source-only: Supervisor builds it from the repository package during install and update. The authentic `2026.12.1` baseline (commit `0979af33180daa0c650c70f7ad7c4861ee608920`, package tree `20047ef79389451b5b2486fe1b0531a1a335deea`) is the upgrade baseline; the historical `2026.12.7` preview is supporting evidence only. A fresh installation and real Ring/media acceptance for the current candidate, plus a current-HEAD acceptance run, remain open. See [Release evidence](../docs/RELEASE.md) and [Test report](../docs/TEST-REPORT.md).
 
-Documentation baseline: app `2026.12.8`, source commit `0edb41b`, consolidation date `2026-12-21`.
+Documentation date: `2026-12-21`; candidate source base: `integration/v6-main` commit `0c4585f` plus current T1/T7/T11 changes (not final local `main`).
 
 ## Requirements
 
@@ -41,12 +41,12 @@ The manifest schema types every option: `debug`, `enable_cameras`, `enable_modes
 
 ### Removed options
 
-These options are retired and are not part of the v6 manifest schema. Remove them from stored configuration before or during migration; do not expect them to be translated automatically.
+These options are retired and are not part of the v6 manifest schema. The authentic `2026.12.1` schema still contains `branch`, `legacy_ingress_password`, `allow_insecure_mqtt` and a **string** `debug`; `legacy_ingress_admin_ids` was already retired and absent from that baseline schema. On update, Supervisor validates and writes `/data/options.json` with the candidate schema, so removed keys are ignored/filtered from the app-visible file; persisted Supervisor API metadata may show stale keys until the options are saved again. Retained shared options are preserved, and old string `debug: "false"` is coerced to boolean `false`. Remove old keys deliberately and review saved options; do not expect automatic conversion of old values into new security settings.
 
 - `branch`: retired. There is no `dev` payload; the app always uses the pinned v6 fork and system FFmpeg.
 - `legacy_ingress_password`: retired with Legacy Ingress support. Only stable Supervisor `2026.12.0` or newer ingress authentication is supported.
 - `allow_insecure_mqtt`: retired. External plaintext brokers and disabled TLS verification are no longer accepted.
-- `legacy_ingress_admin_ids`: retired. Supervisor supplies the authoritative administrator identity and group.
+- `legacy_ingress_admin_ids`: retired. Supervisor supplies the authoritative administrator identity and group; remove any leftover value from older installations.
 
 ## Manifest fields
 
@@ -68,15 +68,21 @@ The manifest `ring-mqtt/config.yaml` declares app `2026.12.8`, slug `ring_mqtt_t
 
 `options` and `schema` define and validate the options listed above. The manifest declares no `image` field, no host network, no video/audio device, no Docker socket and no Home Assistant Core API access.
 
+The built image carries current app and OCI labels: `io.hass.type="app"`, `io.hass.name="Ring-MQTT"`, `io.hass.description="Connect Ring devices to Home Assistant over MQTT."`, `io.hass.version="2026.12.8"`, `io.hass.arch="amd64"`, plus OCI title/description/version/licenses/source/revision. The launcher imports [`web-hardening.mjs`](web-hardening.mjs), which disables `X-Powered-By` and adds `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN` and `Permissions-Policy: camera=(), microphone=(), geolocation=()` to application responses. These controls are covered by the fork-fixture tests and `verify-amd64` assertions; see [Security Parity](../docs/SECURITY-PARITY.md).
+
 ## Upgrade from 2026.12.1
 
-For an existing installation from the canonical repository URL without a suffix (`0d33c41d_ring_mqtt_test`), updating in place is the intended path from `2026.12.1` and `2026.12.7`. This path requires AMD64 and stable Supervisor `2026.12.0` or newer. Before updating, create an encrypted Supervisor backup of the app and configuration outside the host; keep the repository URL unchanged. See the complete [Migration guide](../docs/MIGRATION.md).
+For an existing installation from the canonical repository URL without a suffix (`0d33c41d_ring_mqtt_test`), updating in place is the intended path from the authentic `2026.12.1` baseline (commit `0979af3`, package tree `20047ef`, stage `experimental`, old S6/Bashio overlay) and from the historical supporting `2026.12.7` baseline. This path requires AMD64 and stable Supervisor `2026.12.0` or newer. Before updating, create an encrypted Supervisor backup of the app and configuration outside the host; keep the repository URL unchanged. See the complete [Migration guide](../docs/MIGRATION.md).
 
+- The `2026.12.1` schema has a **string** `debug` option and contains `branch`, `legacy_ingress_password` and `allow_insecure_mqtt`; `legacy_ingress_admin_ids` was already retired there. On update, Supervisor validates and writes `/data/options.json` with the candidate schema: removed keys are ignored/filtered from the app-visible file, while retained shared options are preserved. Old `debug: "false"` coerces to boolean `false`; an incompatible old debug string can block candidate validation, so set it to `false`/`true` or remove it first. Supervisor API metadata may still show stale persisted keys until options are resaved; whole-options digests can legitimately differ across the schema change.
+- Private `/data/ring-state.json` content and mode `0600` and the `/data` directory mode are preserved across the in-place update; `/data/options.json` may legitimately change because of schema filtering/coercion. The acceptance workflow records option-file and overall `/data` differences separately.
+- The old automatic RTSP password default is retired: empty/incomplete `livestream_user`/`livestream_pass` keeps `ringstream` on loopback only, and network RTSP requires an explicit pair. Since `2026.12.7` `stream_Source` has no embedded credentials.
 - If `mqtt_url` still uses `auto_hostname`, replace it with `core-mosquitto:1883` for the local Mosquitto service or configure an explicit `mqtts://` external broker. The default local URL is `mqtt://auto_username:auto_password@core-mosquitto:1883`.
-- `branch: dev`, `legacy_ingress_password`, `allow_insecure_mqtt` and `legacy_ingress_admin_ids` are retired. Stored values are not converted automatically; remove them and review the resulting options. New defaults do not rewrite saved options automatically.
+- `branch: dev`, `legacy_ingress_password`, `allow_insecure_mqtt` and `legacy_ingress_admin_ids` are retired. Remove them and review the resulting options; new defaults do not rewrite saved options automatically.
 - An installation made from `#amd64-preview` (`dfa6ce54_ring_mqtt_test`) or as a local app (`local_ring_mqtt_test`) keeps separate data. It cannot be updated into `0d33c41d_ring_mqtt_test` under the same identity; migrate explicitly and never run two instances with the same Ring devices on the same broker topic tree.
 - If an earlier build retained alarm codes or sensitive camera topics, follow [Alarm discovery and retained topics](#alarm-discovery-and-disarm-commands) and [Operations: retained MQTT cleanup](../docs/OPERATIONS.md#retained-mqtt-cleanup).
-- The historical `2026.12.7`-to-`2026.12.8` guest run is supporting evidence only. See [Release evidence](../docs/RELEASE.md#evidence) for what it proved and what remains open.
+- Fresh `2026.12.8` installation is covered by a separate clean-guest matrix job (exact default options `enable_cameras: false`/`debug: false`, private state mode `0600`, candidate fork marker, ingress readiness) that is prepared but not yet run for the current candidate. A backup restore of a `2026.12.1` app backup restores the old version, old-schema options and data under the same ID.
+- The historical `2026.12.7`-to-`2026.12.8` guest run is supporting evidence only. See [Release evidence](../docs/RELEASE.md#evidence) for what it proved, the exact current workflow run still needed and what remains open.
 
 ## Cameras and recordings
 
@@ -159,7 +165,7 @@ Common checks: HTTP 403 on ingress means the request is not from an administrato
 
 ## Security boundaries
 
-Keep Supervisor Protection Mode enabled, keep ingress and admin authorization intact, leave host port `8554/tcp` unmapped unless required on a trusted network with explicit credentials, and restrict MQTT permissions. The container runs without a custom process user, host network, Docker socket or device mappings; effective UID, capabilities, AppArmor profile and Protection Mode behavior depend on the target host and must be inspected there. RTSP is not encrypted. Logs, MQTT topics, Home Assistant history and backups can contain sensitive data. The detailed controls and remaining gaps are in the [Threat Model](../docs/THREAT-MODEL.md), [Security Assessment](../docs/SECURITY-ASSESSMENT.md) and [Fork Audit](../docs/FORK-AUDIT.md); report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md).
+Keep Supervisor Protection Mode enabled, keep ingress and admin authorization intact, leave host port `8554/tcp` unmapped unless required on a trusted network with explicit credentials, and restrict MQTT permissions. The launcher applies the app-side HTTP security headers described under [Manifest fields](#manifest-fields), including removal of `X-Powered-By`; see [Security Parity](../docs/SECURITY-PARITY.md). The container runs without a custom process user, host network, Docker socket or device mappings; effective UID, capabilities, AppArmor profile and Protection Mode behavior depend on the target host and must be inspected there. RTSP is not encrypted. Logs, MQTT topics, Home Assistant history and backups can contain sensitive data. The detailed controls and remaining gaps are in the [Threat Model](../docs/THREAT-MODEL.md), [Security Assessment](../docs/SECURITY-ASSESSMENT.md) and [Fork Audit](../docs/FORK-AUDIT.md); report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md).
 
 ## Related documentation
 
@@ -171,3 +177,4 @@ Keep Supervisor Protection Mode enabled, keep ingress and admin authorization in
 - [Threat model](../docs/THREAT-MODEL.md)
 - [Security assessment](../docs/SECURITY-ASSESSMENT.md)
 - [Upstream strategy](../docs/UPSTREAM-STRATEGY.md)
+- [Security parity](../docs/SECURITY-PARITY.md)

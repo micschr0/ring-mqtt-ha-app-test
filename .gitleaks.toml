@@ -21,3 +21,11 @@ regexes = [
   '''(?i)^synthetic(?:[-_][a-z0-9._-]+)?$''',
   '''^(?:auto_username|auto_password|test:user|lab-viewer|lab-synthetic-pass)$''',
 ]
+
+[[allowlists]]
+description = "Ignored local agent instructions and working directories; these paths are never tracked and tracked files remain scanned."
+paths = [
+  '''(^|/)\.agent-work/''',
+  '''(^|/)AGENTS\.md$''',
+  '''(^|/)CLAUDE\.md$''',
+]
