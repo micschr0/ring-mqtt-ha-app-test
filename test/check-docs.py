@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate relative links, Markdown anchors and banned content in versioned docs.
 
-Checks all Markdown files in the repository tree (excluding .git, node_modules
-and local agent/evidence directories). Fails on:
+Checks Markdown files tracked by Git (`git ls-files '*.md'`), so ignored local
+files such as agent instructions or evidence files are not scanned. Fails on:
 - relative links whose target file does not exist;
 - relative Markdown links whose #fragment does not match a heading anchor;
 - local host paths, historical internal repository names or obsolete doc names.
@@ -13,12 +13,12 @@ External http(s), mailto and other scheme links are not fetched.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
-EXCLUDED_DIRS = {".git", "node_modules", ".agent-work"}
 FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 INLINE_CODE_RE = re.compile(r"(`+)(.*?)\1")
 LINK_RE = re.compile(
@@ -48,13 +48,21 @@ BANNED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def markdown_files() -> list[Path]:
-    files: list[Path] = []
-    for path in sorted(ROOT.rglob("*.md")):
-        rel = path.relative_to(ROOT)
-        if any(part in EXCLUDED_DIRS for part in rel.parts):
-            continue
-        files.append(path)
-    return files
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md"],
+            check=True,
+            capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"FAIL: cannot list tracked Markdown files with git: {error}", file=sys.stderr)
+        raise SystemExit(1) from error
+    files = [
+        ROOT / name
+        for raw in result.stdout.split(b"\0")
+        if raw and (name := raw.decode("utf-8"))
+    ]
+    return sorted(files)
 
 
 def strip_inline_code(line: str) -> str:
