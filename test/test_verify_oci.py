@@ -70,7 +70,7 @@ def provenance_v02():
     }
 
 
-def bundle(predicates, platform, wrong_subject=False, layer_entries=None):
+def bundle(predicates, platform, wrong_subject=False, layer_entries=None, subject_state="match"):
     def add(archive, path, data):
         entry = tarfile.TarInfo(path)
         entry.size = len(data)
@@ -108,6 +108,10 @@ def bundle(predicates, platform, wrong_subject=False, layer_entries=None):
                 "predicateType": kind,
                 "subject": [{"digest": {"sha256": subject}}],
             }
+            if subject_state == "empty":
+                statement["subject"] = []
+            elif subject_state == "missing":
+                del statement["subject"]
             if predicate is not MISSING:
                 statement["predicate"] = predicate
             layers.append(blob(statement, "application/vnd.in-toto+json"))
@@ -245,6 +249,19 @@ class VerifyOCI(unittest.TestCase):
     def test_still_checks_the_attestation_subject(self):
         with self.assertRaisesRegex(ValueError, "subject does not match"):
             self.check_bundle({SPDX: spdx(), SLSA_1: provenance_v1()}, wrong_subject=True)
+
+    def test_rejects_empty_or_missing_attestation_subject_list(self):
+        for subject_state in ("empty", "missing"):
+            with self.subTest(subject_state=subject_state):
+                with tarfile.open(
+                    fileobj=bundle(
+                        {SPDX: spdx(), SLSA_1: provenance_v1()},
+                        "linux/amd64",
+                        subject_state=subject_state,
+                    )
+                ) as archive:
+                    with self.assertRaisesRegex(ValueError, "subject list is empty"):
+                        verify(archive, "linux/amd64")
 
     def test_rejects_excluded_agent_paths_in_oci_layers(self):
         predicates = {SPDX: spdx(), SLSA_1: provenance_v1()}

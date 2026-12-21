@@ -84,6 +84,8 @@ jobs:
         run: bash test/check-build-context.sh
       - name: Run OCI verifier unit tests
         run: python3 test/test_verify_oci.py -v
+      - name: Run pin parsing and Cosign replacement unit tests
+        run: python3 test/test_verify_pins.py -v
       - name: Run license collector unit tests
         run: python3 test/test_collect_licenses.py -v
       - name: Run image size budget unit tests

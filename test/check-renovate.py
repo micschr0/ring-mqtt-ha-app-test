@@ -198,6 +198,90 @@ def check_policy(config: dict) -> None:
         grouped = [r for r in rules if package_name in r.get("matchPackageNames", []) and r.get("groupName")]
         require(bool(grouped), f"missing dedicated group rule for {package_name}")
 
+    cosign_rule = find_rule(
+        lambda r: "sigstore/cosign" in r.get("matchPackageNames", []),
+        "Cosign release verifier group rule",
+    )
+    require(
+        cosign_rule.get("groupName") == "Cosign release verifier"
+        and cosign_rule.get("groupSlug") == "cosign-release-verifier",
+        "Cosign package rule must keep the Cosign release verifier group",
+    )
+    require(
+        "cosign" in cosign_rule.get("addLabels", []),
+        "Cosign package rule must add the cosign label",
+    )
+
+    e2e_cosign_managers = [
+        manager
+        for manager in config.get("customManagers", [])
+        if manager.get("packageNameTemplate") == "sigstore/cosign"
+        and "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+        in manager.get("managerFilePatterns", [])
+    ]
+    require(
+        len(e2e_cosign_managers) == 1,
+        f"expected one Cosign E2E Renovate manager, found {len(e2e_cosign_managers)}",
+    )
+    e2e_cosign_manager = e2e_cosign_managers[0]
+    e2e_patterns = e2e_cosign_manager.get("matchStrings", [])
+    require(
+        len(e2e_patterns) == 1,
+        "Cosign E2E Renovate manager must define exactly one paired-line pattern",
+    )
+    e2e_pattern = e2e_patterns[0]
+    require(
+        e2e_pattern
+        == "COSIGN_VERSION: (?<currentValue>v[0-9.]+)\n  "
+        "COSIGN_SHA256: (?<currentDigest>[0-9a-f]{64})",
+        "Cosign E2E Renovate manager must match only the adjacent COSIGN_VERSION/COSIGN_SHA256 env pair",
+    )
+    require(
+        "(?<between>" not in e2e_pattern and "[\\s\\S]" not in e2e_pattern,
+        "Cosign E2E Renovate manager must not capture arbitrary multi-line spans",
+    )
+    e2e_template = e2e_cosign_manager.get("autoReplaceStringTemplate", "")
+    require(
+        e2e_template
+        == "COSIGN_VERSION: {{{newValue}}}\n  COSIGN_SHA256: {{{newDigest}}}",
+        "Cosign E2E Renovate manager must replace only the env version and digest pair",
+    )
+    require(
+        "$" not in e2e_template,
+        "Cosign E2E replacement template must not contain JavaScript $ replacement metacharacters",
+    )
+    e2e_captures = set(
+        re.findall(r"\(\?<([A-Za-z][A-Za-z0-9_]*)>", e2e_pattern)
+    )
+    require(
+        e2e_captures == {"currentValue", "currentDigest"},
+        f"Cosign E2E manager has unexpected captures: {sorted(e2e_captures)}",
+    )
+    e2e_placeholders = set(re.findall(r"\{\{\{([A-Za-z][A-Za-z0-9_]*)\}\}\}", e2e_template))
+    require(
+        e2e_placeholders == {"newValue", "newDigest"},
+        f"Cosign E2E replacement template uses unexpected placeholders: {sorted(e2e_placeholders)}",
+    )
+    for manager in config.get("customManagers", []):
+        patterns = " ".join(manager.get("matchStrings", []))
+        require(
+            "(?<between>" not in patterns and "[\\s\\S]" not in patterns,
+            f"Renovate manager must not capture arbitrary multi-line spans: {manager.get('description', '')}",
+        )
+        template = manager.get("autoReplaceStringTemplate", "")
+        captures = set(re.findall(r"\(\?<([A-Za-z][A-Za-z0-9_]*)>", patterns))
+        placeholders = set(re.findall(r"\{\{\{([A-Za-z][A-Za-z0-9_]*)\}\}\}", template))
+        unsafe = (placeholders & captures) - {"depName"}
+        require(
+            not unsafe,
+            f"Renovate replacement template must not copy regex captures through String.replace: {sorted(unsafe)}",
+        )
+        if "depName" in placeholders:
+            require(
+                "(?<depName>qemu-system-x86|qemu-utils|ovmf)" in patterns,
+                "only the fixed QEMU/OVMF package-name capture may be reused in a replacement template",
+            )
+
     def check_no_true(value, trail="config") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
@@ -399,26 +483,36 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         ".github/workflows/verify-supervisor-lab.yml",
     ):
         text = read(workflow)
-        installer = re.search(
-            r"^\s*cosign-release:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+        env_pins = re.search(
+            r"^env:\n  COSIGN_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*\n"
+            r"  COSIGN_SHA256:\s*([0-9a-f]{64})\s*$",
             text,
             re.MULTILINE,
         )
-        checksum = re.search(
-            r"^\s*printf '%s  %s\\n' ([0-9a-f]{64}) \\$",
-            text,
-            re.MULTILINE,
-        )
-        require(installer is not None, f"{workflow} Cosign installer version pin missing")
-        require(checksum is not None, f"{workflow} Cosign binary SHA-256 pin missing")
         require(
-            installer.group(1) == cosign_version.group(1)
-            and checksum.group(1) == cosign_sha256.group(1),
-            f"{workflow} Cosign pin differs from release-evidence.yml",
+            env_pins is not None,
+            f"{workflow} must declare workflow-level COSIGN_VERSION and COSIGN_SHA256 env pins",
+        )
+        require(
+            env_pins.group(1) == cosign_version.group(1)
+            and env_pins.group(2) == cosign_sha256.group(1),
+            f"{workflow} Cosign env pins differ from release-evidence.yml",
+        )
+        require(
+            "cosign-release: ${{ env.COSIGN_VERSION }}" in text,
+            f"{workflow} cosign installer must use env.COSIGN_VERSION",
+        )
+        require(
+            '"$COSIGN_SHA256"' in text,
+            f"{workflow} cosign binary verification must use $COSIGN_SHA256",
         )
         require(
             '"$(command -v cosign)" | sha256sum --strict -c -' in text,
             f"{workflow} must verify the installed cosign binary hash",
+        )
+        require(
+            "cosign-release: v" not in text,
+            f"{workflow} must not hardcode the cosign installer version",
         )
         workflow_cosign_matches = [
             item
@@ -434,10 +528,14 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
             workflow_cosign_matches[0]["manager"].get("datasourceTemplate")
             == "github-release-attachments"
             and workflow_cosign_matches[0]["groups"].get("currentValue")
-            == installer.group(1)
+            == env_pins.group(1)
             and workflow_cosign_matches[0]["groups"].get("currentDigest")
-            == checksum.group(1),
-            f"{workflow} Cosign manager does not match its version and SHA-256 pin",
+            == env_pins.group(2),
+            f"{workflow} Cosign manager does not match its workflow env version and SHA-256 pin",
+        )
+        require(
+            all(token not in workflow_cosign_matches[0]["match"] for token in ("$", "awk")),
+            f"{workflow} Cosign manager match must not span shell content",
         )
     for snippet in (
         '"buildkit": os.environ["BUILDKIT_IMAGE"]',
@@ -580,10 +678,11 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         "verify-supervisor-lab.yml" in docs
         and "verify-supervisor-app.yml" in docs
         and "Cosign" in docs
+        and "COSIGN_VERSION`/`COSIGN_SHA256" in strategy
         and "24 regex matches" in strategy
         and "24 total" in read("docs/RELEASE-ARTIFACTS.md")
         and "24 regex matches" in read("docs/TEST-REPORT.md"),
-        "docs must document E2E Cosign pin coverage and the 24-match Renovate count",
+        "docs must document E2E Cosign env pin coverage and the 24-match Renovate count",
     )
 
     actions_uses = []
@@ -615,7 +714,8 @@ def main() -> int:
     check_surfaces(config, matches)
     print(
         "PASS: renovate.json policy is valid (no automerge, 3-day cooldown, "
-        "security priority, patch/digest/BuildKit/Cosign groups) and all Dockerfile, "
+        "security priority, patch/digest/BuildKit/Cosign groups; safe E2E Cosign "
+        "env-pair replacement) and all Dockerfile, "
         "Git SHA, fork, BuildKit, Buildx, Syft scanner, Cosign (release-evidence and "
         "E2E workflows), Mosquitto, HAOS "
         f"and QEMU/OVMF pins are covered ({len(matches)} regex matches)."

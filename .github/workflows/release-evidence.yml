@@ -133,7 +133,7 @@ jobs:
               --provenance=mode=max \
               --sbom="generator=$scanner" \
               --metadata-file "$evidence/build-metadata.json" \
-              --output "type=oci,dest=$oci,compression=gzip" -
+              --output "type=oci,dest=$oci,compression=gzip,name=ring-mqtt-app:${APP_VERSION}" -
           test -s "$oci"
           printf 'Built OCI archive %s bytes with pinned BuildKit and SBOM scanner %s\n' \
               "$(stat --format '%s' "$oci")" "$scanner"

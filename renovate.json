@@ -145,18 +145,18 @@
     },
     {
       "customType": "regex",
-      "description": "Pinned Cosign release version and SHA-256 checksum in the manual E2E workflows; grouped with the release-evidence Cosign pin and checked for cross-workflow consistency by test/verify-pins.py.",
+      "description": "Pinned Cosign release version and SHA-256 checksum in the manual E2E workflow environment; grouped with the release-evidence Cosign pin and checked for cross-workflow consistency by test/verify-pins.py. Uses the same small paired-line pattern as release-evidence.yml without an arbitrary middle capture, so shell $ sequences are never copied through a replacement template.",
       "managerFilePatterns": [
         "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
       ],
       "matchStrings": [
-        "cosign-release: (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)(?<between>[\\s\\S]*?)(?<prefix>printf '[^']*' )(?<currentDigest>[0-9a-f]{64})"
+        "COSIGN_VERSION: (?<currentValue>v[0-9.]+)\n  COSIGN_SHA256: (?<currentDigest>[0-9a-f]{64})"
       ],
       "depNameTemplate": "sigstore/cosign",
       "packageNameTemplate": "sigstore/cosign",
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver",
-      "autoReplaceStringTemplate": "cosign-release: {{{newValue}}}{{{between}}}{{{prefix}}}{{{newDigest}}}"
+      "autoReplaceStringTemplate": "COSIGN_VERSION: {{{newValue}}}\n  COSIGN_SHA256: {{{newDigest}}}"
     },
     {
       "customType": "regex",

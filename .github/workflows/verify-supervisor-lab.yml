@@ -6,6 +6,10 @@ on:
 
 permissions: {}
 
+env:
+  COSIGN_VERSION: v3.1.6
+  COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+
 jobs:
   boot:
     if: github.repository == 'micschr0/ring-mqtt-ha-app-test' && !github.event.deleted
@@ -41,7 +45,7 @@ jobs:
       - name: Install release signature verifier
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Verify the OVA and boot to a ready Supervisor and Core
         run: |
@@ -59,7 +63,7 @@ jobs:
               --connect-timeout 10 --max-time 150 --retry 2 --retry-max-time 180 \
               --output "$file" "$release/$file"
           done
-          printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 \
+          printf '%s  %s\n' "$COSIGN_SHA256" \
             "$(command -v cosign)" | sha256sum --strict -c -
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-identity 'https://github.com/home-assistant/operating-system/.github/workflows/build.yaml@refs/tags/18.4' \

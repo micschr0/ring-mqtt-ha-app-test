@@ -78,12 +78,15 @@ official Docker buildx release checksum file for `v0.39.1`, and
 binary SHA-256 match across `release-evidence.yml`,
 `verify-supervisor-app.yml` and `verify-supervisor-lab.yml`, and verifies the
 Buildx, Syft scanner and Cosign pins read-only. `test/check-renovate.py` verifies
-Renovate coverage for all release-evidence tool pins and the E2E Cosign pins
-alongside the other regex-managed pin matches (24 total); the duplicated
+Renovate coverage for all release-evidence tool pins and the E2E Cosign env pins
+(`COSIGN_VERSION`/`COSIGN_SHA256`, one paired-line match per E2E workflow) alongside
+the other regex-managed pin matches (24 total); the duplicated
 BuildKit and Cosign pins are each grouped in one package rule so the affected
-workflow files stay in sync. The workflow contains no secret references; the
-sign job obtains only a short-lived GitHub OIDC token through
-`id-token: write`.
+workflow files stay in sync. The E2E Cosign manager matches only the adjacent env
+pair with no middle capture, and `test/test_verify_pins.py` simulates the
+replacement to prove shell `$` sequences are not interpreted or duplicated. The
+workflow contains no secret references; the sign job obtains only a short-lived
+GitHub OIDC token through `id-token: write`.
 
 ## Workflow stages and artifact bundle
 
@@ -98,14 +101,16 @@ The `build` job runs only the checked-in `ring-mqtt/` tree through
    `moby/buildkit` image.
 3. Build `linux/amd64` with `--pull`, `--provenance=mode=max`, and
    `--sbom="generator=<pinned scanner>"`, writing
-   `ring-mqtt-app-amd64.oci.tar` plus `build-metadata.json`. No image is loaded,
-   started, tagged for a registry or pushed.
+   `ring-mqtt-app-amd64.oci.tar` plus `build-metadata.json`. The OCI output
+   includes `name=ring-mqtt-app:${APP_VERSION}` so BuildKit emits SPDX and SLSA
+   in-toto subjects bound to the platform image manifest digest. No image is
+   loaded, started, tagged for a registry or pushed.
 4. Run `python3 test/verify-oci.py ring-mqtt-app-amd64.oci.tar linux/amd64
    attestations` and record `oci-verification.json`. The verifier checks OCI
    layout/blob digests, the AMD64 platform manifest, excluded local
    agent/evidence paths, an SPDX SBOM predicate and a BuildKit SLSA provenance
-   predicate bound to the platform image digest, and exports the verified
-   predicates under `attestations/`.
+   predicate bound to the platform image digest, rejecting empty or mismatched
+   subject lists, and exports the verified predicates under `attestations/`.
 5. Run `python3 test/collect-licenses.py --oci-tar
    ring-mqtt-app-amd64.oci.tar --repo-root "$GITHUB_WORKSPACE" --platform
    linux/amd64 --output licenses ...` with the extracted fork pin and version
@@ -322,9 +327,11 @@ repository `LICENSE`/`LICENSES/Apache-2.0.txt` inclusion, upstream and own
 copyright attribution, Apache text validation and blocked missing/changed
 repository notices (8 passing tests). Repository checks
 that can be run offline are `python3 test/check-docs.py`,
-`python3 test/check-ci.py`, `python3 test/check-renovate.py`, and
+`python3 test/check-ci.py`, `python3 test/check-renovate.py`,
+`python3 test/test_verify_pins.py -v`, and
 `actionlint .github/workflows/release-evidence.yml` (using pinned actionlint
-`1.7.12`). CI runs `python3 test/test_collect_licenses.py -v`.
+`1.7.12`). CI runs `python3 test/test_collect_licenses.py -v` and
+`python3 test/test_verify_pins.py -v`.
 
 ## Retention and disclosure boundaries
 

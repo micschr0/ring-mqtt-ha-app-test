@@ -77,6 +77,85 @@ def registry_index_digest(repository: str, tag: str) -> str:
     return computed
 
 
+def parse_release_cosign_pins(release_workflow: str) -> tuple[str, str]:
+    cosign_version = re.search(
+        r"^[ \t]*COSIGN_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    cosign_sha256 = re.search(
+        r"^[ \t]*COSIGN_SHA256:\s*([0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    if not cosign_version or not cosign_sha256:
+        fail("release-evidence.yml must pin COSIGN_VERSION and COSIGN_SHA256")
+    if "cosign-release: ${{ env.COSIGN_VERSION }}" not in release_workflow:
+        fail("release-evidence.yml cosign installer must use env.COSIGN_VERSION")
+    if '"$COSIGN_SHA256"' not in release_workflow:
+        fail("release-evidence.yml cosign binary verification must use $COSIGN_SHA256")
+    return cosign_version.group(1), cosign_sha256.group(1)
+
+
+def parse_e2e_cosign_pins(name: str, text: str) -> tuple[str, str]:
+    versions = re.findall(
+        r"^[ \t]*COSIGN_VERSION:[ \t]*(v[0-9]+\.[0-9]+\.[0-9]+)[ \t]*$",
+        text,
+        re.MULTILINE,
+    )
+    checksums = re.findall(
+        r"^[ \t]*COSIGN_SHA256:[ \t]*([0-9a-f]{64})[ \t]*$",
+        text,
+        re.MULTILINE,
+    )
+    if len(versions) != 1 or len(checksums) != 1:
+        fail(
+            f"{name} must pin exactly one COSIGN_VERSION and one COSIGN_SHA256 "
+            "in the workflow environment"
+        )
+    env_block = re.search(
+        r"^env:\n  COSIGN_VERSION:[ \t]*(v[0-9]+\.[0-9]+\.[0-9]+)[ \t]*\n"
+        r"  COSIGN_SHA256:[ \t]*([0-9a-f]{64})[ \t]*$",
+        text,
+        re.MULTILINE,
+    )
+    if not env_block:
+        fail(
+            f"{name} must declare COSIGN_VERSION and COSIGN_SHA256 together "
+            "in workflow-level env"
+        )
+    if (env_block.group(1), env_block.group(2)) != (versions[0], checksums[0]):
+        fail(f"{name} has unexpected COSIGN_VERSION or COSIGN_SHA256 values")
+    if "cosign-release: ${{ env.COSIGN_VERSION }}" not in text:
+        fail(f"{name} cosign installer must use env.COSIGN_VERSION")
+    if '"$COSIGN_SHA256"' not in text:
+        fail(f"{name} cosign binary verification must use $COSIGN_SHA256")
+    if '"$(command -v cosign)" | sha256sum --strict -c -' not in text:
+        fail(f"{name} must verify the installed cosign binary hash")
+    return versions[0], checksums[0]
+
+
+def validate_e2e_cosign_pins(
+    workflows: dict[str, str],
+    expected_version: str,
+    expected_sha256: str,
+) -> dict[str, tuple[str, str]]:
+    required = ("verify-supervisor-app.yml", "verify-supervisor-lab.yml")
+    if set(workflows) != set(required):
+        fail("Cosign consistency check requires both manual E2E workflows")
+    pins: dict[str, tuple[str, str]] = {}
+    for name in required:
+        version, checksum = parse_e2e_cosign_pins(name, workflows[name])
+        if version != expected_version or checksum != expected_sha256:
+            fail(
+                "Cosign pin mismatch between release-evidence.yml "
+                f"({expected_version} {expected_sha256}) and "
+                f"{name} ({version} {checksum})"
+            )
+        pins[name] = (version, checksum)
+    return pins
+
+
 def parse_pins():
     dockerfile = (ROOT / "ring-mqtt" / "Dockerfile").read_text(encoding="utf-8")
     workflow = (ROOT / ".github" / "workflows" / "verify-amd64.yml").read_text(
@@ -180,55 +259,15 @@ def parse_pins():
     ):
         fail("release-evidence.yml must pass the pinned Syft scanner to --sbom")
 
-    cosign_version = re.search(
-        r"^[ \t]*COSIGN_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
-        release_workflow,
-        re.MULTILINE,
+    cosign_version, cosign_sha256 = parse_release_cosign_pins(release_workflow)
+    e2e_cosign_pins = validate_e2e_cosign_pins(
+        {
+            "verify-supervisor-app.yml": app_workflow,
+            "verify-supervisor-lab.yml": lab_workflow,
+        },
+        cosign_version,
+        cosign_sha256,
     )
-    cosign_sha256 = re.search(
-        r"^[ \t]*COSIGN_SHA256:\s*([0-9a-f]{64})\s*$",
-        release_workflow,
-        re.MULTILINE,
-    )
-    if not cosign_version or not cosign_sha256:
-        fail("release-evidence.yml must pin COSIGN_VERSION and COSIGN_SHA256")
-    if "cosign-release: ${{ env.COSIGN_VERSION }}" not in release_workflow:
-        fail("release-evidence.yml cosign installer must use env.COSIGN_VERSION")
-    if '"$COSIGN_SHA256"' not in release_workflow:
-        fail("release-evidence.yml cosign binary verification must use $COSIGN_SHA256")
-
-    e2e_cosign_pins: dict[str, tuple[str, str]] = {}
-    for name, text in (
-        ("verify-supervisor-app.yml", app_workflow),
-        ("verify-supervisor-lab.yml", lab_workflow),
-    ):
-        versions = re.findall(
-            r"^[ \t]*cosign-release:[ \t]*(v[0-9]+\.[0-9]+\.[0-9]+)[ \t]*$",
-            text,
-            re.MULTILINE,
-        )
-        checksums = re.findall(
-            r"^[ \t]*printf '%s  %s\\n' ([0-9a-f]{64}) \\$",
-            text,
-            re.MULTILINE,
-        )
-        if len(versions) != 1 or len(checksums) != 1:
-            fail(
-                f"{name} must pin exactly one cosign-release version and one "
-                "printf checksum line for the cosign binary"
-            )
-        if (
-            versions[0] != cosign_version.group(1)
-            or checksums[0] != cosign_sha256.group(1)
-        ):
-            fail(
-                "Cosign pin mismatch between release-evidence.yml "
-                f"({cosign_version.group(1)} {cosign_sha256.group(1)}) and "
-                f"{name} ({versions[0]} {checksums[0]})"
-            )
-        if '"$(command -v cosign)" | sha256sum --strict -c -' not in text:
-            fail(f"{name} must verify the installed cosign binary hash")
-        e2e_cosign_pins[name] = (versions[0], checksums[0])
 
     flat = re.sub(r"\\\n", " ", dockerfile)
     apk_pins: list[tuple[str, str]] = []
@@ -264,8 +303,8 @@ def parse_pins():
         "buildx_sha256": buildx_sha256.group(1),
         "syft_scanner_tag": syft.group(1),
         "syft_scanner_digest": syft.group(2),
-        "cosign_version": cosign_version.group(1),
-        "cosign_sha256": cosign_sha256.group(1),
+        "cosign_version": cosign_version,
+        "cosign_sha256": cosign_sha256,
         "e2e_cosign_pins": e2e_cosign_pins,
         "alpine_branch": alpine_branch,
         "apk_pins": apk_pins,

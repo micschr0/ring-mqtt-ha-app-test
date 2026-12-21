@@ -43,6 +43,7 @@ def check_workflows() -> None:
         "python3 test/check-docs.py",
         "python3 test/verify-pins.py",
         "python3 test/test_verify_oci.py -v",
+        "python3 test/test_verify_pins.py -v",
         "python3 test/test_collect_licenses.py -v",
         "python3 test/test_check_image_size.py -v",
     ):
@@ -81,6 +82,23 @@ def check_workflows() -> None:
     require(
         "! -path './SHA256SUMS'" in release and "! -name SHA256SUMS" not in release,
         "release-evidence outer SHA256SUMS must exclude only the root ./SHA256SUMS file",
+    )
+    oci_outputs = re.findall(r'--output\s+"([^"]*type=oci[^"]*)"', release)
+    require(
+        len(oci_outputs) == 1,
+        f"release-evidence must define exactly one OCI build output, found {len(oci_outputs)}",
+    )
+    oci_attributes = dict(
+        part.split("=", 1) for part in oci_outputs[0].split(",") if "=" in part
+    )
+    require(
+        oci_attributes.get("name", "").strip() not in ("", "$oci", "${oci}"),
+        "release-evidence OCI output must set an explicit non-empty image name so "
+        "SPDX/SLSA attestation subjects match the platform image manifest",
+    )
+    require(
+        oci_attributes.get("name") == "ring-mqtt-app:${APP_VERSION}",
+        "release-evidence OCI output must name the image ring-mqtt-app:${APP_VERSION}",
     )
 
 

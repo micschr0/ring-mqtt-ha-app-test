@@ -197,8 +197,18 @@ def verify(archive, platform, evidence=None):
             pass
         for descriptor in attestation["layers"]:
             statement = json_blob(descriptor)
-            if not any(f"sha256:{subject['digest'].get('sha256')}" == image["digest"]
-                       for subject in statement["subject"]):
+            subjects = statement.get("subject")
+            if not isinstance(subjects, list) or not subjects:
+                raise ValueError(
+                    "OCI attestation subject list is empty; the OCI export likely "
+                    "omitted an image name"
+                )
+            if not any(
+                isinstance(subject, dict)
+                and isinstance(subject.get("digest"), dict)
+                and f"sha256:{subject['digest'].get('sha256')}" == image["digest"]
+                for subject in subjects
+            ):
                 raise ValueError("OCI attestation subject does not match the platform image")
             kind = statement["predicateType"]
             if kind in (SPDX, SLSA_02, SLSA_1):
