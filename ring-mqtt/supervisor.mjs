@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { get } from 'node:http'
 import { hostname } from 'node:os'
-import { mqttOptions } from './lib/mqtt-options.js'
 
 process.umask(0o077)
 
@@ -30,6 +29,7 @@ function request(path) {
 
 let failure = 'invalid MQTT options'
 try {
+    const { mqttOptions } = await import('./lib/mqtt-options.js')
     const options = JSON.parse(await readFile('/data/options.json', 'utf8'))
     if (options.debug !== undefined && typeof options.debug !== 'boolean') {
         failure = 'debug must be a boolean'

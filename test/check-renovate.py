@@ -189,7 +189,11 @@ def check_policy(config: dict) -> None:
     require(fork.get("minimumReleaseAge") is None, "fork rule must document the no-timestamp cooldown exception")
     require(bool(fork.get("groupName")) and bool(fork.get("groupSlug")), "fork rule must have its own group")
 
-    for package_name in ("eclipse-mosquitto", "home-assistant/operating-system"):
+    for package_name in (
+        "eclipse-mosquitto",
+        "home-assistant/operating-system",
+        "moby/buildkit",
+    ):
         grouped = [r for r in rules if package_name in r.get("matchPackageNames", []) and r.get("groupName")]
         require(bool(grouped), f"missing dedicated group rule for {package_name}")
 
@@ -268,6 +272,163 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         ),
         "BuildKit regex manager does not match verify-amd64.yml pin",
     )
+
+    release_workflow = read(".github/workflows/release-evidence.yml")
+    release_buildkit = re.search(
+        r"^\s*BUILDKIT_IMAGE:\s*moby/buildkit:(v[0-9.]+)@(sha256:[0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    require(release_buildkit is not None, "BuildKit pin in release-evidence.yml missing")
+    require(
+        (release_buildkit.group(1), release_buildkit.group(2))
+        == (buildkit.group(1), buildkit.group(2)),
+        "release-evidence.yml BuildKit pin differs from verify-amd64.yml",
+    )
+    require(
+        any(
+            item["manager"].get("datasourceTemplate") == "docker"
+            and item["manager"].get("packageNameTemplate") == "moby/buildkit"
+            and item["file"] == ".github/workflows/release-evidence.yml"
+            and item["groups"].get("currentValue") == release_buildkit.group(1)
+            and item["groups"].get("currentDigest") == release_buildkit.group(2)
+            for item in matches
+        ),
+        "BuildKit regex manager does not match release-evidence.yml pin",
+    )
+    require(
+        '--driver-opt "image=$BUILDKIT_IMAGE"' in release_workflow,
+        "release-evidence.yml must pass the pinned BuildKit image to buildx create",
+    )
+
+    buildx_version = re.search(
+        r"^\s*BUILDX_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    buildx_sha256 = re.search(
+        r"^\s*BUILDX_SHA256:\s*([0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    require(buildx_version is not None, "Buildx version pin in release-evidence.yml missing")
+    require(buildx_sha256 is not None, "Buildx SHA-256 pin in release-evidence.yml missing")
+    buildx_matches = [
+        item
+        for item in matches
+        if item["file"] == ".github/workflows/release-evidence.yml"
+        and item["manager"].get("packageNameTemplate") == "docker/buildx"
+    ]
+    require(len(buildx_matches) == 1, f"Buildx manager matched {len(buildx_matches)} pins, expected 1")
+    require(
+        buildx_matches[0]["manager"].get("datasourceTemplate") == "github-release-attachments"
+        and buildx_matches[0]["groups"].get("currentValue") == buildx_version.group(1)
+        and buildx_matches[0]["groups"].get("currentDigest") == buildx_sha256.group(1),
+        "Buildx manager does not match the release-evidence.yml version and SHA-256 pair",
+    )
+    require(
+        "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/"
+        "buildx-${BUILDX_VERSION}.linux-amd64" in release_workflow,
+        "release-evidence.yml Buildx download URL must use $BUILDX_VERSION",
+    )
+    require(
+        '"$BUILDX_SHA256"' in release_workflow,
+        "release-evidence.yml Buildx checksum check must use $BUILDX_SHA256",
+    )
+
+    scanner = re.search(
+        r"^\s*SYFT_SCANNER_IMAGE:\s*docker/buildkit-syft-scanner:"
+        r"([0-9]+\.[0-9]+\.[0-9]+)@(sha256:[0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    require(scanner is not None, "Syft scanner pin in release-evidence.yml missing")
+    require(
+        any(
+            item["manager"].get("datasourceTemplate") == "docker"
+            and item["manager"].get("packageNameTemplate") == "docker/buildkit-syft-scanner"
+            and item["file"] == ".github/workflows/release-evidence.yml"
+            and item["groups"].get("currentValue") == scanner.group(1)
+            and item["groups"].get("currentDigest") == scanner.group(2)
+            for item in matches
+        ),
+        "Syft scanner regex manager does not match the release-evidence.yml pin",
+    )
+    require(
+        'scanner="$SYFT_SCANNER_IMAGE"' in release_workflow
+        and '--sbom="generator=$scanner"' in release_workflow,
+        "release-evidence.yml must use the pinned Syft scanner environment value",
+    )
+
+    cosign_version = re.search(
+        r"^\s*COSIGN_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    cosign_sha256 = re.search(
+        r"^\s*COSIGN_SHA256:\s*([0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    require(cosign_version is not None, "Cosign version pin in release-evidence.yml missing")
+    require(cosign_sha256 is not None, "Cosign SHA-256 pin in release-evidence.yml missing")
+    cosign_matches = [
+        item
+        for item in matches
+        if item["file"] == ".github/workflows/release-evidence.yml"
+        and item["manager"].get("packageNameTemplate") == "sigstore/cosign"
+    ]
+    require(len(cosign_matches) == 1, f"Cosign manager matched {len(cosign_matches)} pins, expected 1")
+    require(
+        cosign_matches[0]["manager"].get("datasourceTemplate") == "github-release-attachments"
+        and cosign_matches[0]["groups"].get("currentValue") == cosign_version.group(1)
+        and cosign_matches[0]["groups"].get("currentDigest") == cosign_sha256.group(1),
+        "Cosign manager does not match the release-evidence.yml version and SHA-256 pair",
+    )
+    require(
+        "cosign-release: ${{ env.COSIGN_VERSION }}" in release_workflow,
+        "release-evidence.yml cosign installer must use env.COSIGN_VERSION",
+    )
+    require(
+        '"$COSIGN_SHA256"' in release_workflow,
+        "release-evidence.yml cosign binary check must use $COSIGN_SHA256",
+    )
+    for snippet in (
+        '"buildkit": os.environ["BUILDKIT_IMAGE"]',
+        '"sbom_scanner": os.environ["SYFT_SCANNER_IMAGE"]',
+        '"cosign_release": os.environ["COSIGN_VERSION"]',
+    ):
+        require(
+            snippet in release_workflow,
+            f"release-evidence.yml run metadata must derive pinned values from env: {snippet}",
+        )
+
+    expected_counts = {
+        ("ring-mqtt/Dockerfile", "https://github.com/micschr0/ring-mqtt", "git-refs"): 1,
+        (".github/workflows/verify-amd64.yml", "moby/buildkit", "docker"): 1,
+        (".github/workflows/release-evidence.yml", "moby/buildkit", "docker"): 1,
+        (".github/workflows/release-evidence.yml", "docker/buildx", "github-release-attachments"): 1,
+        (".github/workflows/release-evidence.yml", "docker/buildkit-syft-scanner", "docker"): 1,
+        (".github/workflows/release-evidence.yml", "sigstore/cosign", "github-release-attachments"): 1,
+        (".github/workflows/verify-supervisor-app.yml", "eclipse-mosquitto", "docker"): 2,
+        (".github/workflows/verify-supervisor-app.yml", "home-assistant/operating-system", "github-releases"): 4,
+        (".github/workflows/verify-supervisor-lab.yml", "home-assistant/operating-system", "github-releases"): 4,
+        (".github/workflows/verify-supervisor-app.yml", "", "deb"): 3,
+        (".github/workflows/verify-supervisor-lab.yml", "", "deb"): 3,
+    }
+    actual_counts: dict[tuple[str, str, str], int] = {}
+    for item in matches:
+        key = (
+            item["file"],
+            item["manager"].get("packageNameTemplate") or "",
+            item["manager"].get("datasourceTemplate") or "",
+        )
+        actual_counts[key] = actual_counts.get(key, 0) + 1
+    require(
+        actual_counts == expected_counts,
+        f"Renovate pin match counts differ: {actual_counts} != {expected_counts}",
+    )
+    require(len(matches) == 22, f"expected 22 Renovate regex matches, got {len(matches)}")
 
     app_workflow = read(".github/workflows/verify-supervisor-app.yml")
     mosquitto = re.search(
@@ -395,8 +556,9 @@ def main() -> int:
     check_surfaces(config, matches)
     print(
         "PASS: renovate.json policy is valid (no automerge, 3-day cooldown, "
-        "security priority, patch/digest groups) and all Dockerfile, Git SHA, "
-        f"fork, BuildKit, Mosquitto, HAOS and QEMU/OVMF pins are covered ({len(matches)} regex matches)."
+        "security priority, patch/digest/BuildKit groups) and all Dockerfile, "
+        "Git SHA, fork, BuildKit, Buildx, Syft scanner, Cosign, Mosquitto, HAOS "
+        f"and QEMU/OVMF pins are covered ({len(matches)} regex matches)."
     )
     return 0
 

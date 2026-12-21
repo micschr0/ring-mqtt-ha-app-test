@@ -42,6 +42,8 @@ def check_workflows() -> None:
         "python3 test/check-ci.py",
         "python3 test/check-docs.py",
         "python3 test/verify-pins.py",
+        "python3 test/test_verify_oci.py -v",
+        "python3 test/test_collect_licenses.py -v",
         "python3 test/test_check_image_size.py -v",
     ):
         require(command in ci, f"CI is missing check: {command}")
@@ -69,6 +71,17 @@ def check_workflows() -> None:
         require("permissions: write" not in text and "write-all" not in text, f"{path.name} must remain read-only/unprivileged")
         if path.name in ("ci.yml", "verify-amd64.yml"):
             require("contents: read" in text, f"{path.name} must restrict contents to read")
+
+    release = read(".github/workflows/release-evidence.yml")
+    require("permissions:\n  contents: read" in release, "release-evidence must restrict contents to read")
+    require(
+        "--repo-root \"$GITHUB_WORKSPACE\"" in release,
+        "release-evidence must pass the checked-out repository root to the license collector",
+    )
+    require(
+        "! -path './SHA256SUMS'" in release and "! -name SHA256SUMS" not in release,
+        "release-evidence outer SHA256SUMS must exclude only the root ./SHA256SUMS file",
+    )
 
 
 def check_dockerfile() -> None:

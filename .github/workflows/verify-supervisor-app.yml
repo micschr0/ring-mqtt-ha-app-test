@@ -181,7 +181,7 @@ jobs:
           trap on_exit EXIT
 
           # logic-begin
-          BASELINE_FETCH_REFSPEC='+refs/heads/verify/amd64:refs/remotes/origin/verify-amd64'
+          BASELINE_FETCH_REFSPEC='+refs/heads/main:refs/remotes/origin/verify-amd64'
           CANDIDATE_FETCH_REFSPEC='+refs/heads/verify/supervisor-app:refs/remotes/origin/verify-supervisor-app'
 
           fetch_refspec() {

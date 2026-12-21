@@ -70,7 +70,7 @@ def provenance_v02():
     }
 
 
-def bundle(predicates, platform, wrong_subject=False):
+def bundle(predicates, platform, wrong_subject=False, layer_entries=None):
     def add(archive, path, data):
         entry = tarfile.TarInfo(path)
         entry.size = len(data)
@@ -79,13 +79,23 @@ def bundle(predicates, platform, wrong_subject=False):
     image = io.BytesIO()
     with tarfile.open(fileobj=image, mode="w") as archive:
         def blob(data, media_type):
-            encoded = json.dumps(data).encode()
+            encoded = data if isinstance(data, bytes) else json.dumps(data).encode()
             digest = hashlib.sha256(encoded).hexdigest()
             add(archive, f"blobs/sha256/{digest}", encoded)
             return {"digest": f"sha256:{digest}", "size": len(encoded), "mediaType": media_type}
 
         config = blob({"rootfs": {"diff_ids": []}}, OCI + "config.v1+json")
-        manifest = blob({"config": config, "layers": []}, OCI + "manifest.v1+json")
+        layers = []
+        if layer_entries:
+            layer_buffer = io.BytesIO()
+            with tarfile.open(fileobj=layer_buffer, mode="w") as layer:
+                for name, data in layer_entries.items():
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    entry.mode = 0o644
+                    layer.addfile(entry, io.BytesIO(data))
+            layers.append(blob(layer_buffer.getvalue(), OCI + "layer.v1.tar"))
+        manifest = blob({"config": config, "layers": layers}, OCI + "manifest.v1+json")
         os, arch, *variant = platform.split("/")
         manifest["platform"] = {"os": os, "architecture": arch}
         if variant:
@@ -235,6 +245,27 @@ class VerifyOCI(unittest.TestCase):
     def test_still_checks_the_attestation_subject(self):
         with self.assertRaisesRegex(ValueError, "subject does not match"):
             self.check_bundle({SPDX: spdx(), SLSA_1: provenance_v1()}, wrong_subject=True)
+
+    def test_rejects_excluded_agent_paths_in_oci_layers(self):
+        predicates = {SPDX: spdx(), SLSA_1: provenance_v1()}
+        for name in ("AGENTS.md", "nested/CLAUDE.md", ".agent-work/state.json"):
+            with self.subTest(name=name):
+                with tarfile.open(
+                    fileobj=bundle(
+                        predicates, "linux/amd64", layer_entries={name: b"synthetic\n"}
+                    )
+                ) as archive:
+                    with self.assertRaisesRegex(
+                        ValueError, "Excluded path found in OCI layer"
+                    ):
+                        verify(archive, "linux/amd64")
+        with tarfile.open(
+            fileobj=bundle(
+                predicates, "linux/amd64", layer_entries={"opt/app.txt": b"synthetic\n"}
+            )
+        ) as archive:
+            result = verify(archive, "linux/amd64")
+        self.assertEqual(set(result["predicates"]), {SPDX, SLSA_1})
 
 
 if __name__ == "__main__":

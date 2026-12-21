@@ -71,10 +71,16 @@ license evidence and verification results.
 Pins are verified from official sources as of 2026-12-21: GitHub tag refs for
 action commit SHAs, the Docker Hub registry manifests for the BuildKit and
 scanner digests, the official Sigstore release checksum file for `v3.1.6`, the
-official Docker buildx release checksum file for `v0.39.1`, and the existing
-`test/verify-pins.py` sources for Node, Go and Alpine packages. The workflow
-contains no secret references; the sign job obtains only a short-lived GitHub
-OIDC token through `id-token: write`.
+official Docker buildx release checksum file for `v0.39.1`, and
+`test/verify-pins.py` also checks Node, Go stable and Alpine packages.
+`test/verify-pins.py` enforces that the BuildKit image pin in
+`release-evidence.yml` matches `verify-amd64.yml`, and verifies the Buildx,
+Syft scanner and Cosign pins read-only. `test/check-renovate.py` verifies
+Renovate coverage for all of these release-evidence tool pins alongside the
+other 22 regex-managed pin matches; the duplicated BuildKit pin is grouped in
+one package rule so both workflow files stay in sync. The workflow contains no
+secret references; the sign job obtains only a short-lived GitHub OIDC token
+through `id-token: write`.
 
 ## Workflow stages and artifact bundle
 
@@ -98,14 +104,19 @@ The `build` job runs only the checked-in `ring-mqtt/` tree through
    predicate bound to the platform image digest, and exports the verified
    predicates under `attestations/`.
 5. Run `python3 test/collect-licenses.py --oci-tar
-   ring-mqtt-app-amd64.oci.tar --platform linux/amd64 --output licenses ...`
-   with the extracted fork pin and version arguments. A missing required
-   component, license text/metadata or source reference fails the step before
-   upload or signing.
-6. Write `run-metadata.json` (non-publishing marker, run identity, pins and OCI
-   archive size/SHA-256), generate `SHA256SUMS` over every evidence file except
-   itself, and upload the intermediate unsigned artifact with
-   `retention-days: 1`.
+   ring-mqtt-app-amd64.oci.tar --repo-root "$GITHUB_WORKSPACE" --platform
+   linux/amd64 --output licenses ...` with the extracted fork pin and version
+   arguments. The collector verifies and archives repository `LICENSE` and
+   `LICENSES/Apache-2.0.txt` in addition to image components. A missing
+   required component, changed/missing repository notice, unrecognized license
+   text/metadata or missing source reference fails the step before upload or
+   signing.
+6. Write `run-metadata.json` from the same pinned workflow environment
+   variables used by the build steps (non-publishing marker, run identity,
+   app/fork/tool pins and OCI archive size/SHA-256), generate `SHA256SUMS` over
+   every evidence file except the root `./SHA256SUMS` itself (so
+   `licenses/SHA256SUMS` is covered), and upload the intermediate unsigned
+   artifact with `retention-days: 1`.
 7. The separate `sign` job downloads the unsigned artifact, checks
    `SHA256SUMS`, installs and hash-verifies pinned `cosign`, signs
    `SHA256SUMS` with keyless GitHub OIDC into `SHA256SUMS.sigstore.json`,
@@ -125,16 +136,17 @@ The signed artifact root contains:
 | `attestations/<digest>.provenance.intoto.json` | Extracted in-toto SLSA provenance statement verified by `test/verify-oci.py`. |
 | `run-metadata.json` | Repository, commit, ref, workflow ref, run id/attempt, app/fork/tool pins, non-publishing flag and OCI archive size/SHA-256. |
 | `VERIFICATION.md` | Run-specific signature identity, run URL and verification commands; covered by `SHA256SUMS`. |
-| `licenses/license-manifest.json` | Structured verification manifest from `test/collect-licenses.py`. |
-| `licenses/licenses-and-notices.tar.gz` | Packaged notices, metadata snapshots, collected license/notice files and source references. |
-| `licenses/SHA256SUMS` | SHA-256 sums of `license-manifest.json` and `licenses-and-notices.tar.gz`. |
-| `SHA256SUMS` | SHA-256 sums of every evidence file except itself. |
+| `licenses/license-manifest.json` | Structured verification manifest from `test/collect-licenses.py`, including repository LICENSE/Apache-2.0 metadata and hashes. |
+| `licenses/licenses-and-notices.tar.gz` | Packaged notices, metadata snapshots, repository license notices, collected license/notice files and source references. |
+| `licenses/SHA256SUMS` | SHA-256 sums of `license-manifest.json` and `licenses-and-notices.tar.gz`; itself listed in the outer `SHA256SUMS`. |
+| `SHA256SUMS` | SHA-256 sums of every evidence file except the root `./SHA256SUMS` itself, including `licenses/SHA256SUMS`. |
 | `SHA256SUMS.sigstore.json` | Keyless Sigstore bundle signing `SHA256SUMS` (signed artifact only; not listed in `SHA256SUMS` by design). |
 
 `licenses/licenses-and-notices.tar.gz` contains:
 
 - `license-manifest.json` — the same structured manifest, including
   `status`, `distribution_ready`, `blocking_issues`, `required_components`,
+  repository `LICENSE`/`LICENSES/Apache-2.0.txt` hashes and metadata,
   Alpine/npm/Go metadata, collected-file hashes and source references;
 - `NOTICE.txt` — human-readable notices and component summary;
 - `SOURCE-OFFERS.md` — source references for required components, Alpine
@@ -142,6 +154,8 @@ The signed artifact root contains:
 - `metadata/apk-db-installed` — snapshot of `/lib/apk/db/installed`;
 - `metadata/ring-mqtt-package.json`, `metadata/npm-packages.json`,
   `metadata/go-modules.json` and `metadata/fork-pins.txt`;
+- `repository/LICENSE` and `repository/LICENSES/Apache-2.0.txt` — verified
+  repository root license and Apache-2.0 notice files;
 - `rootfs/<path>` — collected license/notice files preserving their rootfs
   path (fork LICENSE and package manifest, Node runtime license, npm package
   license files, `/usr/share/licenses/**`,
@@ -177,6 +191,7 @@ cosign verify-blob \
   SHA256SUMS
 
 sha256sum --check SHA256SUMS
+grep -Fq '  licenses/SHA256SUMS' SHA256SUMS
 (cd licenses && sha256sum --check SHA256SUMS)
 ```
 
@@ -208,6 +223,7 @@ tar -tzf licenses/licenses-and-notices.tar.gz >/dev/null
 
 python3 ../test/collect-licenses.py \
   --oci-tar ring-mqtt-app-amd64.oci.tar \
+  --repo-root .. \
   --platform linux/amd64 \
   --output recheck-licenses \
   --fork-revision "$(jq -er '.fork_revision' run-metadata.json)" \
@@ -248,7 +264,7 @@ manifest/archive plus the repository [LICENSE](../LICENSE).
 | Ring-MQTT fork | `/opt/ring-mqtt/LICENSE` contains MIT text with `Copyright (c) 2022 tsightler`; `/opt/ring-mqtt/package.json` names `ring-mqtt` and declares MIT; `/opt/ring-mqtt/fork-revision` and `/opt/ring-mqtt/fork-source-sha256` match the pins in the repository Dockerfile. | MIT. | `https://github.com/micschr0/ring-mqtt/tree/960b199afd02e36aa1d8c4badbde92807a92fe54` and the matching archive URL; raw Git archive SHA-256 `424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14`. | Missing/changed license text, missing package manifest or pin mismatch blocks. |
 | npm production dependencies | `/opt/ring-mqtt/node_modules` package trees (including scoped and nested packages); every package has non-empty bundled license/notice text or recognized `license`/`licenses` metadata from its `package.json`; every direct dependency declared in the fork `package.json` is installed. | Each package's own license metadata/text; metadata-only packages are recorded in the manifest and `metadata/npm-packages.json`. Explicit `UNLICENSED`/unrecognized metadata blocks. | `https://registry.npmjs.org/<name>/<version>` plus the package's declared repository URL when present. | Missing package, missing/unrecognized license, missing direct dependency or missing source identity blocks. |
 | Go toolchain, modules and `ringstream` | `/opt/ring-mqtt/ringstream/ringstream` present, non-empty and executable; `/usr/share/licenses/ringstream/toolchain/LICENSE` and `PATENTS` non-empty; module license directories `<module>@<version>` contain non-empty notices; required direct module roots (`github.com/google/uuid`, `github.com/gorilla/websocket`, `github.com/pion/interceptor`, `github.com/pion/rtcp`, `github.com/pion/rtp`, `github.com/pion/webrtc/v4`) are present. | Go BSD-style toolchain license plus `PATENTS`; each module's own license notices. | `https://go.dev/dl/go1.27.5.src.tar.gz`, `https://github.com/golang/go/tree/go1.27.5`, and for each collected module `https://proxy.golang.org/<escaped-module>/@v/<version>.zip` and `https://pkg.go.dev/<module>@<version>`. | Missing binary, toolchain notice, module notice or required direct module blocks. |
-| Repository notices | [`LICENSE`](../LICENSE) keeps MIT and the upstream copyright line and adds `Copyright (c) 2026 micschr0 contributors`; [`LICENSES/Apache-2.0.txt`](../LICENSES/Apache-2.0.txt) remains for Apache-2.0 test/schema material. The obsolete v5 go2rtc MIT license notice was removed after confirming no tracked Markdown link referenced it. | Repository MIT attribution and retained Apache-2.0 notice. | Repository files; the license collector does not edit or redistribute source code beyond the notice/metadata archive. | Missing repository license or documented notice is a release-review blocker. |
+| Repository notices | [`LICENSE`](../LICENSE) and [`LICENSES/Apache-2.0.txt`](../LICENSES/Apache-2.0.txt) are read from the repository root passed as `--repo-root` (`$GITHUB_WORKSPACE` in the workflow). `LICENSE` is non-empty MIT text with `Copyright (c) 2022 tsightler` and `Copyright (c) 2026 micschr0 contributors`; the Apache file is non-empty text containing `Apache License` and `Version 2.0`. Both files and hashes are recorded in the manifest `repository` section and archived under `repository/`. The obsolete v5 go2rtc MIT license notice was removed after confirming no tracked Markdown link referenced it. | Repository MIT attribution and retained Apache-2.0 notice. | Repository files (`LICENSE`, `LICENSES/Apache-2.0.txt`). | Missing, empty or changed repository license/Apache-2.0 notice blocks with `distribution_ready: false`. |
 
 Source references are pointers to pinned upstream commits, package metadata,
 module proxies or Alpine aports paths; they are not a bundled full source
@@ -264,6 +280,7 @@ either an extracted rootfs or an OCI archive:
 # OCI archive path used by the workflow (no container is started).
 python3 test/collect-licenses.py \
   --oci-tar ring-mqtt-app-amd64.oci.tar \
+  --repo-root . \
   --platform linux/amd64 \
   --output licenses \
   --fork-revision 960b199afd02e36aa1d8c4badbde92807a92fe54 \
@@ -271,10 +288,12 @@ python3 test/collect-licenses.py \
 
 # Or an extracted rootfs (for example from an offline docker create/export
 # step that never starts the container and is not needed by this workflow).
-python3 test/collect-licenses.py --rootfs extracted-rootfs --output licenses
+python3 test/collect-licenses.py --rootfs extracted-rootfs --repo-root . --output licenses
 ```
 
-The optional arguments `--alpine-branch`, `--go-version` and `--node-version`
+`--repo-root` defaults to the repository containing the script and is passed
+explicitly as `$GITHUB_WORKSPACE` by the workflow. The optional arguments
+`--alpine-branch`, `--go-version` and `--node-version`
 default to the pins in this document and are passed explicitly by the workflow
 from the committed Dockerfile values. Exit code `0` means all required
 components and obligations verified (`status: "pass"`, `distribution_ready:
@@ -293,11 +312,14 @@ They exercise a positive rootfs fixture, a positive BuildKit-shaped OCI archive
 fixture with an attestation manifest, and negative fixtures covering missing
 Alpine packages/licenses, missing Node/fork/Go notices, pin mismatches, missing
 npm licenses/direct dependencies, unrecognized `UNLICENSED` metadata, empty
-license text, unsupported platforms and OCI path traversal. Repository checks
+license text, unsupported platforms and OCI path traversal. They also cover
+repository `LICENSE`/`LICENSES/Apache-2.0.txt` inclusion, upstream and own
+copyright attribution, Apache text validation and blocked missing/changed
+repository notices (8 passing tests). Repository checks
 that can be run offline are `python3 test/check-docs.py`,
 `python3 test/check-ci.py`, `python3 test/check-renovate.py`, and
 `actionlint .github/workflows/release-evidence.yml` (using pinned actionlint
-`1.7.12`).
+`1.7.12`). CI runs `python3 test/test_collect_licenses.py -v`.
 
 ## Retention and disclosure boundaries
 

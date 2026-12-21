@@ -87,6 +87,33 @@ if (process.env.RING_MQTT_SUPERVISOR_FIXTURE) {
         const [node, ...args] = JSON.parse(recipe.match(/^ENTRYPOINT (.+)$/m)[1])
         assert.equal(node, 'node')
         const run = promisify(execFile)
+        const importProbe = join(app, 'import-order-probe')
+        await fs.mkdir(join(importProbe, 'lib'), { recursive: true })
+        await fs.copyFile(join(app, 'supervisor.mjs'), join(importProbe, 'supervisor.mjs'))
+        await fs.writeFile(join(importProbe, 'lib', 'mqtt-options.js'), `
+import assert from 'node:assert/strict'
+assert.equal(process.umask(), 0o077, 'mqtt-options imported before umask 0077')
+assert.equal(process.env.SUPERVISOR_SOCKET, undefined, 'mqtt-options imported before SUPERVISOR_SOCKET cleanup')
+assert.equal(process.env.SUPERVISOR_TOKEN, undefined, 'mqtt-options imported before SUPERVISOR_TOKEN cleanup')
+assert.equal(process.env.HASSIO_TOKEN, undefined, 'mqtt-options imported before HASSIO_TOKEN cleanup')
+process.stdout.write('mqtt-options imported after cleanup\\n')
+throw new Error('mqtt-options probe stop')
+export function mqttOptions() { return {} }
+`)
+        const probeEnv = { ...process.env, NODE_OPTIONS: '',
+            SUPERVISOR_SOCKET: join(importProbe, 'synthetic.sock'),
+            SUPERVISOR_TOKEN: 'synthetic-probe-token', HASSIO_TOKEN: 'synthetic-legacy-token' }
+        delete probeEnv.RING_MQTT_SUPERVISOR_FIXTURE
+        await assert.rejects(run(process.execPath, [join(importProbe, 'supervisor.mjs')],
+            { cwd: importProbe, timeout: 10000, env: probeEnv }), error => {
+            assert.equal(error.code, 1)
+            assert.equal(error.stdout.trim(), 'mqtt-options imported after cleanup')
+            assert.match(error.stderr, /^Ring-MQTT startup blocked: invalid MQTT options\.$/m)
+            assert.doesNotMatch(error.stdout + error.stderr,
+                /AssertionError|synthetic-probe-token|synthetic-legacy-token/)
+            return true
+        })
+        console.log('mqtt-options import order after cleanup passed')
         const socket = join(app, 'supervisor.sock')
         const ca = join(app, 'ca.pem')
         const cert = join(app, 'cert.pem')

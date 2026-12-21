@@ -115,6 +115,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+REPO_LICENSE = FORK_LICENSE.replace(
+    "Copyright (c) 2022 tsightler\n",
+    "Copyright (c) 2022 tsightler\nCopyright (c) 2026 micschr0 contributors\n",
+)
+
+REPO_APACHE_LICENSE = """                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+Synthetic repository Apache-2.0 notice for license evidence tests.
+"""
+
 GO_MODULES = {
     "github.com/google/uuid": "v1.6.0",
     "github.com/gorilla/websocket": "v1.5.3",
@@ -138,6 +150,11 @@ def write_file(root: Path, relative: str, content: str | bytes, mode: int = 0o64
 
 def write_json(root: Path, relative: str, value: object) -> Path:
     return write_file(root, relative, json.dumps(value, indent=2) + "\n")
+
+
+def build_repo(root: Path) -> None:
+    write_file(root, "LICENSE", REPO_LICENSE)
+    write_file(root, "LICENSES/Apache-2.0.txt", REPO_APACHE_LICENSE)
 
 
 def build_rootfs(root: Path) -> None:
@@ -333,20 +350,29 @@ def remove_apk_package(root: Path, name: str) -> None:
 
 
 def run_collect(
-    root: Path, output: Path, args: list[str] | None = None
+    root: Path,
+    output: Path,
+    args: list[str] | None = None,
+    repo_root: Path | None = None,
 ) -> tuple[int, str, str]:
-    options = [
-        "--rootfs",
-        str(root),
-        "--output",
-        str(output),
-        "--fork-revision",
-        TEST_REVISION,
-        "--fork-source-sha256",
-        TEST_ARCHIVE_SHA256,
-    ]
-    if args is not None:
-        options = args
+    repo_root = repo_root or (root.parent / "repo")
+    if args is None:
+        options = [
+            "--rootfs",
+            str(root),
+            "--repo-root",
+            str(repo_root),
+            "--output",
+            str(output),
+            "--fork-revision",
+            TEST_REVISION,
+            "--fork-source-sha256",
+            TEST_ARCHIVE_SHA256,
+        ]
+    else:
+        options = list(args)
+        if "--repo-root" not in options:
+            options += ["--repo-root", str(repo_root)]
     stdout = io.StringIO()
     stderr = io.StringIO()
     with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -360,7 +386,9 @@ class CollectLicensesTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.root = self.base / "rootfs"
+        self.repo = self.base / "repo"
         build_rootfs(self.root)
+        build_repo(self.repo)
 
     def fresh_case(self, name: str) -> tuple[Path, Path]:
         root = self.base / f"{name}-rootfs"
@@ -404,10 +432,29 @@ class CollectLicensesTest(unittest.TestCase):
                 "ring-mqtt-fork",
                 "ring-mqtt-npm-production-deps",
                 "ringstream-go",
+                "repository-notices",
             ],
         )
         self.assertTrue(all(item["status"] == "verified" for item in components.values()))
         self.assertTrue(all(item["required"] for item in components.values()))
+        repository = components["repository-notices"]
+        self.assertEqual(
+            repository["details"]["license_files"],
+            ["/LICENSE", "/LICENSES/Apache-2.0.txt"],
+        )
+        self.assertEqual(
+            repository["details"]["archive_files"],
+            ["repository/LICENSE", "repository/LICENSES/Apache-2.0.txt"],
+        )
+        self.assertEqual(
+            repository["details"]["required_upstream_copyright"],
+            "Copyright (c) 2022 tsightler",
+        )
+        self.assertEqual(
+            repository["details"]["required_own_copyright"],
+            "Copyright (c) 2026 micschr0 contributors",
+        )
+        self.assertEqual(manifest["repository"], repository["details"])
         self.assertEqual(manifest["summary"]["alpine_packages"], 9)
         self.assertEqual(manifest["alpine"]["release"], "3.25.0")
         self.assertEqual(manifest["npm"]["package_count"], 4)
@@ -465,6 +512,7 @@ class CollectLicensesTest(unittest.TestCase):
         self.assertFalse(any("meta-only" in path for path in collected_paths))
         manifest_text = (output / "license-manifest.json").read_text(encoding="utf-8")
         self.assertNotIn(str(self.root), manifest_text)
+        self.assertNotIn(str(self.repo), manifest_text)
         self.assertNotIn(str(self.base), manifest_text)
         self.assert_checksums(output)
         archive_path = output / "licenses-and-notices.tar.gz"
@@ -483,11 +531,21 @@ class CollectLicensesTest(unittest.TestCase):
                     "rootfs/opt/ring-mqtt/LICENSE",
                     "rootfs/usr/share/licenses/ringstream/toolchain/LICENSE",
                     "rootfs/usr/local/LICENSE",
+                    "repository/LICENSE",
+                    "repository/LICENSES/Apache-2.0.txt",
                 }.issubset(names)
             )
             archived_manifest = archive.extractfile("license-manifest.json").read()
             self.assertEqual(
                 archived_manifest, (output / "license-manifest.json").read_bytes()
+            )
+            self.assertEqual(
+                archive.extractfile("repository/LICENSE").read(),
+                (self.repo / "LICENSE").read_bytes(),
+            )
+            self.assertEqual(
+                archive.extractfile("repository/LICENSES/Apache-2.0.txt").read(),
+                (self.repo / "LICENSES/Apache-2.0.txt").read_bytes(),
             )
             notice = archive.extractfile("NOTICE.txt").read().decode("utf-8")
             self.assertIn("busybox 1.38.0-r9", notice)
@@ -611,6 +669,109 @@ class CollectLicensesTest(unittest.TestCase):
                 self.assertGreater(len(manifest["blocking_issues"]), 0, name)
                 self.assertTrue((output / "licenses-and-notices.tar.gz").exists(), name)
                 self.assert_checksums(output)
+
+    def test_requires_and_verifies_repository_license_notices(self) -> None:
+        def remove_upstream(repo: Path) -> None:
+            (repo / "LICENSE").write_text(
+                REPO_LICENSE.replace("Copyright (c) 2022 tsightler\n", ""),
+                encoding="utf-8",
+            )
+
+        def remove_own(repo: Path) -> None:
+            (repo / "LICENSE").write_text(
+                REPO_LICENSE.replace(
+                    "Copyright (c) 2026 micschr0 contributors\n", ""
+                ),
+                encoding="utf-8",
+            )
+
+        def change_mit(repo: Path) -> None:
+            (repo / "LICENSE").write_text(
+                REPO_LICENSE.replace("MIT License", "Proprietary License"),
+                encoding="utf-8",
+            )
+
+        cases = (
+            (
+                "missing-repository-license",
+                "missing_repository_license",
+                lambda repo: (repo / "LICENSE").unlink(),
+            ),
+            (
+                "missing-repository-apache-license",
+                "missing_repository_apache_license",
+                lambda repo: (repo / "LICENSES/Apache-2.0.txt").unlink(),
+            ),
+            (
+                "missing-repository-upstream-copyright",
+                "missing_repository_upstream_copyright",
+                remove_upstream,
+            ),
+            (
+                "missing-repository-own-copyright",
+                "missing_repository_own_copyright",
+                remove_own,
+            ),
+            (
+                "changed-repository-mit-text",
+                "invalid_repository_license",
+                change_mit,
+            ),
+            (
+                "empty-repository-apache-license",
+                "invalid_repository_apache_license",
+                lambda repo: (repo / "LICENSES/Apache-2.0.txt").write_text(
+                    "", encoding="utf-8"
+                ),
+            ),
+            (
+                "changed-repository-apache-text",
+                "invalid_repository_apache_license",
+                lambda repo: (repo / "LICENSES/Apache-2.0.txt").write_text(
+                    "MIT License\n", encoding="utf-8"
+                ),
+            ),
+        )
+        for name, expected_code, mutate in cases:
+            with self.subTest(case=name):
+                repo = self.base / f"{name}-repo"
+                shutil.copytree(self.repo, repo)
+                mutate(repo)
+                output = self.base / f"{name}-out"
+                code, stdout, stderr = run_collect(
+                    self.root, output, repo_root=repo
+                )
+                self.assertEqual(code, 1, f"{name} unexpectedly passed: {stdout}")
+                self.assertIn("FAIL: license/notice distribution blocked", stderr)
+                manifest = self.load_manifest(output)
+                self.assertFalse(manifest["distribution_ready"], name)
+                self.assertEqual(manifest["status"], "blocked", name)
+                self.assertTrue(
+                    any(
+                        issue["component"] == "repository-notices"
+                        and issue["code"] == expected_code
+                        for issue in manifest["blocking_issues"]
+                    ),
+                    f"{name}: expected repository-notices/{expected_code} in "
+                    f"{manifest['blocking_issues']}",
+                )
+                self.assertTrue((output / "licenses-and-notices.tar.gz").exists(), name)
+                self.assert_checksums(output)
+
+        output = self.base / "missing-repo-root-out"
+        code, _stdout, stderr = run_collect(
+            self.root, output, repo_root=self.base / "no-such-repo"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: license/notice distribution blocked", stderr)
+        manifest = self.load_manifest(output)
+        self.assertFalse(manifest["distribution_ready"])
+        codes = {issue["code"] for issue in manifest["blocking_issues"]}
+        self.assertTrue(
+            {"missing_repository_license", "missing_repository_apache_license"}
+            <= codes,
+            f"missing repository root did not report both missing files: {codes}",
+        )
 
     def test_missing_license_issues_identify_component(self) -> None:
         expected_codes = {

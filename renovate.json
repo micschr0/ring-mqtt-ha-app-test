@@ -6,7 +6,7 @@
   ],
   "description": [
     "Ring-MQTT Home Assistant app dependency policy.",
-    "Covers Dockerfile base images, pinned fork commit (archive SHA-256 is a coupled manual pin), GitHub Actions, npm/fork lockfiles, Alpine APKs, manual E2E QEMU/OVMF/HAOS pins and the Mosquitto test broker.",
+    "Covers Dockerfile base images, pinned fork commit (archive SHA-256 is a coupled manual pin), GitHub Actions, release-evidence Buildx/BuildKit/Syft scanner/Cosign pins, npm/fork lockfiles, Alpine APKs, manual E2E QEMU/OVMF/HAOS pins and the Mosquitto test broker.",
     "No automerge: every update requires the standard CI check and human review."
   ],
   "timezone": "Etc/UTC",
@@ -82,6 +82,66 @@
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker",
       "autoReplaceStringTemplate": "buildkit='moby/buildkit:{{{newValue}}}@{{{newDigest}}}'"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned BuildKit image and digest in the release-evidence workflow environment; grouped with the verify-amd64.yml pin and checked for consistency by test/verify-pins.py.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/release-evidence\\.yml$/"
+      ],
+      "matchStrings": [
+        "BUILDKIT_IMAGE: moby/buildkit:(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "moby/buildkit",
+      "packageNameTemplate": "moby/buildkit",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "BUILDKIT_IMAGE: moby/buildkit:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned Buildx release version and SHA-256 checksum in release-evidence.yml; verified against official GitHub release checksums.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/release-evidence\\.yml$/"
+      ],
+      "matchStrings": [
+        "BUILDX_VERSION: (?<currentValue>v[0-9.]+)\n  BUILDX_SHA256: (?<currentDigest>[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "docker/buildx",
+      "packageNameTemplate": "docker/buildx",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver",
+      "autoReplaceStringTemplate": "BUILDX_VERSION: {{{newValue}}}\n  BUILDX_SHA256: {{{newDigest}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned BuildKit syft SBOM scanner image tag and digest in release-evidence.yml.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/release-evidence\\.yml$/"
+      ],
+      "matchStrings": [
+        "SYFT_SCANNER_IMAGE: docker/buildkit-syft-scanner:(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "docker/buildkit-syft-scanner",
+      "packageNameTemplate": "docker/buildkit-syft-scanner",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "SYFT_SCANNER_IMAGE: docker/buildkit-syft-scanner:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned Cosign release version and SHA-256 checksum in release-evidence.yml; verified against official GitHub release checksums.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/release-evidence\\.yml$/"
+      ],
+      "matchStrings": [
+        "COSIGN_VERSION: (?<currentValue>v[0-9.]+)\n  COSIGN_SHA256: (?<currentDigest>[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "sigstore/cosign",
+      "packageNameTemplate": "sigstore/cosign",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver",
+      "autoReplaceStringTemplate": "COSIGN_VERSION: {{{newValue}}}\n  COSIGN_SHA256: {{{newDigest}}}"
     },
     {
       "customType": "regex",
@@ -314,6 +374,17 @@
       "groupSlug": "ring-mqtt-fork-commit",
       "matchDepNames": [
         "micschr0/ring-mqtt"
+      ]
+    },
+    {
+      "description": "Keep the duplicated BuildKit image pin in verify-amd64.yml and release-evidence.yml in one reviewed PR.",
+      "matchPackageNames": [
+        "moby/buildkit"
+      ],
+      "groupName": "BuildKit build image",
+      "groupSlug": "buildkit-image",
+      "addLabels": [
+        "buildkit"
       ]
     },
     {

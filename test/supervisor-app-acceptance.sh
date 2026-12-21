@@ -48,8 +48,8 @@ REPO_URL='https://github.com/micschr0/ring-mqtt-ha-app-test'
 . "$work/logic.sh"
 
 baseline=$(fetch_refspec baseline)
-[[ $baseline == '+refs/heads/verify/amd64:refs/remotes/origin/verify-amd64' ]] ||
-    die 'baseline refspec is not the pinned verify/amd64 refspec'
+[[ $baseline == '+refs/heads/main:refs/remotes/origin/verify-amd64' ]] ||
+    die 'baseline refspec does not remap the existing main branch to origin/verify-amd64'
 [[ $baseline != *':refs/remotes/origin/main'* ]] ||
     die 'baseline refspec can move origin/main'
 candidate=$(fetch_refspec candidate)
@@ -61,6 +61,37 @@ candidate=$(fetch_refspec candidate)
 if fetch_refspec other >/dev/null 2>&1; then
     die 'unknown refspec name was accepted'
 fi
+grep -Fq 'sup_git fetch --no-tags --depth=1 origin "$BASELINE_SHA"' "$work/guest.sh" ||
+    die 'baseline fetch is not pinned by commit SHA'
+grep -Fq 'sup_git update-ref refs/remotes/origin/main "$BASELINE_SHA"' "$work/guest.sh" ||
+    die 'baseline origin/main is not pinned to the baseline commit'
+grep -Fq 'sup_git config --local --replace-all remote.origin.fetch "$(fetch_refspec baseline)"' \
+    "$work/guest.sh" ||
+    die 'baseline store refspec is not selected through the logic helper'
+# Simulate a store fetch against an existing remote main branch while
+# origin/main stays pinned to the baseline commit.
+git init -q --bare "$work/refspec-remote.git"
+git init -q "$work/refspec-seed"
+git -C "$work/refspec-seed" symbolic-ref HEAD refs/heads/main
+git -C "$work/refspec-seed" -c user.name=Synthetic -c user.email=synthetic@example.invalid \
+    commit --allow-empty -q -m baseline
+baseline_commit=$(git -C "$work/refspec-seed" rev-parse HEAD)
+git -C "$work/refspec-seed" remote add origin "$work/refspec-remote.git"
+git -C "$work/refspec-seed" push -q origin main
+git -C "$work/refspec-remote.git" symbolic-ref HEAD refs/heads/main
+git clone -q "$work/refspec-remote.git" "$work/refspec-clone"
+git -C "$work/refspec-seed" -c user.name=Synthetic -c user.email=synthetic@example.invalid \
+    commit --allow-empty -q -m candidate
+candidate_commit=$(git -C "$work/refspec-seed" rev-parse HEAD)
+git -C "$work/refspec-seed" push -q origin main
+git -C "$work/refspec-clone" update-ref refs/remotes/origin/main "$baseline_commit"
+git -C "$work/refspec-clone" config --local --replace-all remote.origin.fetch "$baseline"
+git -C "$work/refspec-clone" fetch -q origin
+[[ $(git -C "$work/refspec-clone" rev-parse refs/remotes/origin/main) == "$baseline_commit" ]] ||
+    die 'baseline fetch remap moved the pinned origin/main'
+[[ $(git -C "$work/refspec-clone" rev-parse refs/remotes/origin/verify-amd64) == \
+    "$candidate_commit" ]] ||
+    die 'baseline fetch remap did not update the unused verify-amd64 ref from remote main'
 pass 'refspec remap decision'
 
 [[ $(repository_id "$REPO_URL") == 0d33c41d ]] ||

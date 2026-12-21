@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify Docker, BuildKit, Go and Alpine APK pins against official sources.
+"""Verify Docker, BuildKit, release-tool, Go and Alpine APK pins against official sources.
 
-The script reads the pins from ring-mqtt/Dockerfile and
-.github/workflows/verify-amd64.yml, then checks them with read-only network
-requests against Docker Hub's registry, go.dev and the official Alpine indexes.
+The script reads the pins from ring-mqtt/Dockerfile,
+.github/workflows/verify-amd64.yml and .github/workflows/release-evidence.yml,
+then checks them with read-only network requests against Docker Hub's registry,
+GitHub release checksum assets, go.dev and the official Alpine indexes.
 """
 
 from __future__ import annotations
@@ -80,6 +81,9 @@ def parse_pins():
     workflow = (ROOT / ".github" / "workflows" / "verify-amd64.yml").read_text(
         encoding="utf-8"
     )
+    release_workflow = (
+        ROOT / ".github" / "workflows" / "release-evidence.yml"
+    ).read_text(encoding="utf-8")
 
     node = re.search(
         r"^FROM\s+docker\.io/library/node:([^@\s]+)@(sha256:[0-9a-f]{64})"
@@ -116,6 +120,76 @@ def parse_pins():
     if '--driver-opt "image=$buildkit"' not in workflow:
         fail("verify-amd64.yml must pass the pinned buildkit image to buildx create")
 
+    release_buildkit = re.search(
+        r"^[ \t]*BUILDKIT_IMAGE:\s*moby/buildkit:(v[0-9.]+)@(sha256:[0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    if not release_buildkit:
+        fail("release-evidence.yml must pin BUILDKIT_IMAGE: moby/buildkit:<tag>@sha256:<digest>")
+    if (
+        release_buildkit.group(1) != buildkit_tag
+        or release_buildkit.group(2) != buildkit_digest
+    ):
+        fail(
+            "BuildKit pin mismatch between verify-amd64.yml "
+            f"({buildkit_tag} {buildkit_digest}) and release-evidence.yml "
+            f"({release_buildkit.group(1)} {release_buildkit.group(2)})"
+        )
+    if '--driver-opt "image=$BUILDKIT_IMAGE"' not in release_workflow:
+        fail("release-evidence.yml must pass $BUILDKIT_IMAGE to buildx create")
+
+    buildx_version = re.search(
+        r"^[ \t]*BUILDX_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    buildx_sha256 = re.search(
+        r"^[ \t]*BUILDX_SHA256:\s*([0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    if not buildx_version or not buildx_sha256:
+        fail("release-evidence.yml must pin BUILDX_VERSION and BUILDX_SHA256")
+    if (
+        "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/"
+        "buildx-${BUILDX_VERSION}.linux-amd64" not in release_workflow
+    ):
+        fail("release-evidence.yml Buildx download URL must use $BUILDX_VERSION")
+    if '"$BUILDX_SHA256"' not in release_workflow:
+        fail("release-evidence.yml Buildx checksum verification must use $BUILDX_SHA256")
+
+    syft = re.search(
+        r"^[ \t]*SYFT_SCANNER_IMAGE:\s*docker/buildkit-syft-scanner:"
+        r"([^@\s]+)@(sha256:[0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    if not syft:
+        fail("release-evidence.yml must pin SYFT_SCANNER_IMAGE tag and digest")
+    if (
+        'scanner="$SYFT_SCANNER_IMAGE"' not in release_workflow
+        or '--sbom="generator=$scanner"' not in release_workflow
+    ):
+        fail("release-evidence.yml must pass the pinned Syft scanner to --sbom")
+
+    cosign_version = re.search(
+        r"^[ \t]*COSIGN_VERSION:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    cosign_sha256 = re.search(
+        r"^[ \t]*COSIGN_SHA256:\s*([0-9a-f]{64})\s*$",
+        release_workflow,
+        re.MULTILINE,
+    )
+    if not cosign_version or not cosign_sha256:
+        fail("release-evidence.yml must pin COSIGN_VERSION and COSIGN_SHA256")
+    if "cosign-release: ${{ env.COSIGN_VERSION }}" not in release_workflow:
+        fail("release-evidence.yml cosign installer must use env.COSIGN_VERSION")
+    if '"$COSIGN_SHA256"' not in release_workflow:
+        fail("release-evidence.yml cosign binary verification must use $COSIGN_SHA256")
+
     flat = re.sub(r"\\\n", " ", dockerfile)
     apk_pins: list[tuple[str, str]] = []
     for command in re.finditer(r"\bapk add\b([^;]+)", flat):
@@ -146,6 +220,12 @@ def parse_pins():
         "go_digest": go_digest,
         "buildkit_tag": buildkit_tag,
         "buildkit_digest": buildkit_digest,
+        "buildx_version": buildx_version.group(1),
+        "buildx_sha256": buildx_sha256.group(1),
+        "syft_scanner_tag": syft.group(1),
+        "syft_scanner_digest": syft.group(2),
+        "cosign_version": cosign_version.group(1),
+        "cosign_sha256": cosign_sha256.group(1),
         "alpine_branch": alpine_branch,
         "apk_pins": apk_pins,
     }
@@ -166,6 +246,41 @@ def check_go_stable(go_tag: str) -> None:
     if go_version not in stable:
         fail(f"{go_version} is not listed as a current stable release by go.dev: {sorted(stable)}")
     print(f"PASS go stable  {go_version} (go.dev/dl)")
+
+
+def check_release_checksum(
+    repository: str,
+    tag: str,
+    checksum_asset: str,
+    artifact_name: str,
+    expected: str,
+) -> None:
+    url = f"https://github.com/{repository}/releases/download/{tag}/{checksum_asset}"
+    body, _ = request(url)
+    try:
+        lines = body.decode("utf-8").splitlines()
+    except UnicodeDecodeError as error:
+        fail(f"cannot decode {url}: {error}")
+    entries: dict[str, str] = {}
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        digest = parts[0].lower()
+        name = parts[1].lstrip("*")
+        if name == artifact_name:
+            entries[name] = digest
+    if artifact_name not in entries:
+        fail(f"{url} has no checksum entry for {artifact_name}")
+    if entries[artifact_name] != expected:
+        fail(
+            f"{repository} {tag} {artifact_name} checksum "
+            f"{entries[artifact_name]} != committed {expected}"
+        )
+    print(
+        f"PASS release checksum  {repository} {tag} {artifact_name} "
+        f"{expected} ({checksum_asset})"
+    )
 
 
 def check_alpine_apks(branch: str, pins: list[tuple[str, str]]) -> None:
@@ -216,17 +331,45 @@ def main() -> None:
             pins["buildkit_tag"],
             pins["buildkit_digest"],
         ),
+        (
+            "syft scanner image",
+            "docker/buildkit-syft-scanner",
+            pins["syft_scanner_tag"],
+            pins["syft_scanner_digest"],
+        ),
     ):
         actual = registry_index_digest(repository, tag)
         if actual != expected:
             fail(f"{label} {repository}:{tag} digest {actual} != committed {expected}")
         print(f"PASS {label}  {repository}:{tag} {expected}")
+    print(
+        "PASS buildkit consistency  "
+        f"verify-amd64.yml and release-evidence.yml use {pins['buildkit_tag']} "
+        f"{pins['buildkit_digest']}"
+    )
+
+    check_release_checksum(
+        "docker/buildx",
+        pins["buildx_version"],
+        "checksums.txt",
+        f"buildx-{pins['buildx_version']}.linux-amd64",
+        pins["buildx_sha256"],
+    )
+    check_release_checksum(
+        "sigstore/cosign",
+        pins["cosign_version"],
+        "cosign_checksums.txt",
+        "cosign-linux-amd64",
+        pins["cosign_sha256"],
+    )
 
     check_go_stable(pins["go_tag"])
     check_alpine_apks(pins["alpine_branch"], pins["apk_pins"])
     print(
         f"All pins verified against official sources: Node {pins['node_tag']}, "
         f"Go {pins['go_tag']}, BuildKit {pins['buildkit_tag']}, "
+        f"Buildx {pins['buildx_version']}, Syft scanner {pins['syft_scanner_tag']}, "
+        f"Cosign {pins['cosign_version']}, "
         f"Alpine v{pins['alpine_branch']} ({len(set(pins['apk_pins']))} APK pins)."
     )
 

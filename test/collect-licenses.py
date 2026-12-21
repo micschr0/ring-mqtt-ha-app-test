@@ -4,8 +4,9 @@
 The verifier accepts either an extracted root filesystem or an OCI image archive
 produced by BuildKit. It reads the installed Alpine package database, npm
 production package metadata and license files, the Ring-MQTT fork license and
-pins, the Node.js runtime license, and the Go toolchain/module license notices
-copied by ring-mqtt/Dockerfile into /usr/share/licenses/ringstream.
+pins, the Node.js runtime license, the repository LICENSE and Apache-2.0
+notice under --repo-root, and the Go toolchain/module license notices copied by
+ring-mqtt/Dockerfile into /usr/share/licenses/ringstream.
 
 It writes a structured license-manifest.json, a packaged license/notice archive
 (licenses-and-notices.tar.gz) and SHA256SUMS. Any missing required component,
@@ -48,6 +49,10 @@ DEFAULT_FORK_SOURCE_SHA256 = (
 DEFAULT_ALPINE_BRANCH = "3.25"
 DEFAULT_GO_VERSION = "1.27.5"
 DEFAULT_NODE_VERSION = "24.23.0"
+REPOSITORY_LICENSE_PATH = "LICENSE"
+REPOSITORY_APACHE_PATH = "LICENSES/Apache-2.0.txt"
+REPOSITORY_UPSTREAM_COPYRIGHT = "Copyright (c) 2022 tsightler"
+REPOSITORY_OWN_COPYRIGHT = "Copyright (c) 2026 micschr0 contributors"
 
 # shortcut: notice files larger than 8 MiB are rejected; raise or stream if upstream notices grow past this limit.
 MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024
@@ -414,12 +419,14 @@ def remove_path(path: Path) -> None:
 class EvidenceCollector:
     def __init__(self, root: Path, args: argparse.Namespace, input_meta: dict[str, Any]):
         self.root = root.resolve()
+        self.repo_root = Path(args.repo_root).resolve()
         self.args = args
         self.input_meta = input_meta
         self.control_issues: list[dict[str, Any]] = []
         self.control_warnings: list[dict[str, Any]] = []
         self.collected: dict[str, dict[str, Any]] = {}
         self.collected_bytes: dict[str, bytes] = {}
+        self.repository_bytes: dict[str, bytes] = {}
         self.components: dict[str, dict[str, Any]] = {}
         self.alpine_packages: list[dict[str, Any]] = []
         self.alpine_by_name: dict[str, dict[str, Any]] = {}
@@ -488,6 +495,41 @@ class EvidenceCollector:
         if data is None:
             return None
         return data.decode("utf-8", errors="replace")
+
+    def collect_repository_file(
+        self, relative: str, category: str
+    ) -> dict[str, Any] | None:
+        relative = normalize_root_relative(relative)
+        path = resolve_in_root(self.repo_root, relative)
+        if path is None:
+            return None
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            return None
+        if not stat.S_ISREG(mode):
+            return None
+        size = path.stat().st_size
+        if size > MAX_ARCHIVE_FILE_BYTES:
+            self.issue(
+                "repository-notices",
+                "repository_file_too_large",
+                f"repository license/notice file exceeds {MAX_ARCHIVE_FILE_BYTES} bytes: {relative}",
+            )
+            return None
+        data = path.read_bytes()
+        digest = sha256_bytes(data)
+        archive_path = "repository/" + relative
+        record = {
+            "repository_path": "/" + relative,
+            "archive_path": archive_path,
+            "sha256": digest,
+            "size": len(data),
+            "text_nonempty": bool(data.strip()),
+            "categories": [category],
+        }
+        self.repository_bytes[archive_path] = data
+        return record
 
     def walk_files(self, relative_dir: str) -> list[str]:
         base = resolve_in_root(self.root, relative_dir)
@@ -1330,6 +1372,119 @@ class EvidenceCollector:
             ],
         }
 
+    def analyze_repository(self) -> None:
+        component = "repository-notices"
+        license_record = self.collect_repository_file(
+            REPOSITORY_LICENSE_PATH, "repository-license"
+        )
+        apache_record = self.collect_repository_file(
+            REPOSITORY_APACHE_PATH, "repository-apache-license"
+        )
+        details: dict[str, Any] = {
+            "license_files": [],
+            "archive_files": [],
+            "required_upstream_copyright": REPOSITORY_UPSTREAM_COPYRIGHT,
+            "required_own_copyright": REPOSITORY_OWN_COPYRIGHT,
+            "mit_license": REPOSITORY_LICENSE_PATH,
+            "apache_license": REPOSITORY_APACHE_PATH,
+        }
+        if license_record is None:
+            self.issue(
+                component,
+                "missing_repository_license",
+                f"Repository {REPOSITORY_LICENSE_PATH} is missing",
+            )
+        else:
+            details["license_files"].append(license_record["repository_path"])
+            details["archive_files"].append(license_record["archive_path"])
+            details["license_sha256"] = license_record["sha256"]
+            details["license_size"] = license_record["size"]
+            license_text = self.repository_bytes[license_record["archive_path"]].decode(
+                "utf-8", errors="replace"
+            )
+            if not license_record["text_nonempty"]:
+                self.issue(
+                    component,
+                    "invalid_repository_license",
+                    f"Repository {REPOSITORY_LICENSE_PATH} is empty",
+                )
+            else:
+                if "MIT License" not in license_text:
+                    self.issue(
+                        component,
+                        "invalid_repository_license",
+                        f"Repository {REPOSITORY_LICENSE_PATH} does not contain the MIT license text",
+                    )
+                if REPOSITORY_UPSTREAM_COPYRIGHT not in license_text:
+                    self.issue(
+                        component,
+                        "missing_repository_upstream_copyright",
+                        f"Repository {REPOSITORY_LICENSE_PATH} lacks the upstream MIT copyright line",
+                    )
+                if REPOSITORY_OWN_COPYRIGHT not in license_text:
+                    self.issue(
+                        component,
+                        "missing_repository_own_copyright",
+                        f"Repository {REPOSITORY_LICENSE_PATH} lacks the own contribution copyright line",
+                    )
+        if apache_record is None:
+            self.issue(
+                component,
+                "missing_repository_apache_license",
+                f"Repository {REPOSITORY_APACHE_PATH} is missing",
+            )
+        else:
+            details["license_files"].append(apache_record["repository_path"])
+            details["archive_files"].append(apache_record["archive_path"])
+            details["apache_license_sha256"] = apache_record["sha256"]
+            details["apache_license_size"] = apache_record["size"]
+            apache_text = self.repository_bytes[apache_record["archive_path"]].decode(
+                "utf-8", errors="replace"
+            )
+            if not apache_record["text_nonempty"]:
+                self.issue(
+                    component,
+                    "invalid_repository_apache_license",
+                    f"Repository {REPOSITORY_APACHE_PATH} is empty",
+                )
+            elif "Apache License" not in apache_text or "Version 2.0" not in apache_text:
+                self.issue(
+                    component,
+                    "invalid_repository_apache_license",
+                    f"Repository {REPOSITORY_APACHE_PATH} does not contain the Apache License 2.0 text",
+                )
+        details["files"] = [
+            record
+            for record in (license_record, apache_record)
+            if record is not None
+        ]
+        license_metadata = []
+        if license_record is not None:
+            license_metadata.append(
+                {
+                    "kind": "repository-license-text",
+                    "path": license_record["repository_path"],
+                    "spdx": "MIT",
+                }
+            )
+        if apache_record is not None:
+            license_metadata.append(
+                {
+                    "kind": "repository-license-text",
+                    "path": apache_record["repository_path"],
+                    "spdx": "Apache-2.0",
+                }
+            )
+        self.components[component] = {
+            "present": license_record is not None and apache_record is not None,
+            "details": details,
+            "license_metadata": license_metadata,
+            "source_references": [
+                "https://github.com/micschr0/ring-mqtt-ha-app-test"
+            ],
+            "license_files": details["license_files"],
+        }
+
     def collect_system_files(self) -> None:
         for relative in self.walk_files("usr/share/licenses"):
             self.collect_file(relative, "system-license")
@@ -1343,6 +1498,7 @@ class EvidenceCollector:
         self.analyze_fork()
         self.analyze_npm()
         self.analyze_go()
+        self.analyze_repository()
         self.collect_system_files()
 
     def build_manifest(self) -> dict[str, Any]:
@@ -1356,6 +1512,7 @@ class EvidenceCollector:
             "ring-mqtt-fork",
             "ring-mqtt-npm-production-deps",
             "ringstream-go",
+            "repository-notices",
         ]
         required_components = []
         for component_id in component_order:
@@ -1449,6 +1606,9 @@ class EvidenceCollector:
                 "modules": self.go_modules,
                 "module_count": len(self.go_modules),
             },
+            "repository": self.components.get("repository-notices", {}).get(
+                "details", {}
+            ),
             "collected_files": collected_files,
             "collected_file_count": len(collected_files),
             "outputs": {
@@ -1566,6 +1726,7 @@ def write_outputs(
     manifest: dict[str, Any],
     collected_bytes: dict[str, bytes],
     apk_db_bytes: bytes | None,
+    repository_bytes: dict[str, bytes],
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest_bytes = (
@@ -1597,6 +1758,8 @@ def write_outputs(
         entries["metadata/apk-db-installed"] = apk_db_bytes
     for relative, data in collected_bytes.items():
         entries["rootfs/" + relative] = data
+    for archive_path, data in repository_bytes.items():
+        entries[archive_path] = data
     archive_path = output_dir / "licenses-and-notices.tar.gz"
     write_archive(archive_path, entries)
     checksum_lines = []
@@ -1631,7 +1794,11 @@ def run(args: argparse.Namespace) -> int:
         collector.collect_all()
         manifest = collector.build_manifest()
         write_outputs(
-            output_dir, manifest, collector.collected_bytes, collector.apk_db_bytes
+            output_dir,
+            manifest,
+            collector.collected_bytes,
+            collector.apk_db_bytes,
+            collector.repository_bytes,
         )
     else:
         oci_path = Path(args.oci_tar)
@@ -1642,7 +1809,11 @@ def run(args: argparse.Namespace) -> int:
             collector.collect_all()
             manifest = collector.build_manifest()
             write_outputs(
-                output_dir, manifest, collector.collected_bytes, collector.apk_db_bytes
+                output_dir,
+                manifest,
+                collector.collected_bytes,
+                collector.apk_db_bytes,
+                collector.repository_bytes,
             )
     if manifest["distribution_ready"]:
         print(
@@ -1673,7 +1844,14 @@ def build_parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--rootfs", help="Extracted image root filesystem directory")
     source.add_argument("--oci-tar", help="OCI image archive produced by BuildKit/buildx")
-    parser.add_argument("--output", required=True, help="Evidence output directory")
+    parser.add_argument(
+        "--output", required=True, help="Evidence output directory"
+    )
+    parser.add_argument(
+        "--repo-root",
+        default=str(Path(__file__).resolve().parent.parent),
+        help="Repository root containing LICENSE and LICENSES/Apache-2.0.txt",
+    )
     parser.add_argument("--platform", default=PLATFORM, help=f"Target platform (only {PLATFORM})")
     parser.add_argument(
         "--fork-revision",
