@@ -42,6 +42,7 @@ Full options, manifest fields, MQTT policy, camera configuration and backup guid
 - [Architecture](docs/ARCHITECTURE.md)
 - [Migration](docs/MIGRATION.md)
 - [Release and acceptance evidence](docs/RELEASE.md)
+- [Release artifacts and license evidence](docs/RELEASE-ARTIFACTS.md)
 - [Threat model](docs/THREAT-MODEL.md)
 - [Security assessment](docs/SECURITY-ASSESSMENT.md)
 - [Test report](docs/TEST-REPORT.md)
@@ -57,4 +58,4 @@ Full options, manifest fields, MQTT policy, camera configuration and backup guid
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Do not post tokens, passwords, alarm codes, 2FA codes, stream URLs, device identifiers or raw logs in public issues. Keep Supervisor Protection Mode enabled, do not expose ingress port `55123`, and only publish host RTSP port `8554/tcp` on a trusted network with explicit credentials.
 
-Ring-MQTT was created by Tom Sightler and contributors and is distributed under the MIT license; see [LICENSE](LICENSE). License and third-party notice/attribution consolidation is owned by a parallel workstream and is not verified in this candidate; review `LICENSE`, built-image notices and source obligations before any distribution.
+Ring-MQTT was created by Tom Sightler and contributors and is distributed under the MIT license; see [LICENSE](LICENSE). The repository license keeps the MIT terms, the upstream copyright line and adds `Copyright (c) 2026 micschr0 contributors`; the obsolete go2rtc MIT license notice under `LICENSES/` was removed (`LICENSES/Apache-2.0.txt` remains for Apache-2.0 test/schema material). T7 local work is verified: [Release artifacts and license evidence](docs/RELEASE-ARTIFACTS.md), the non-publishing [release-evidence workflow](.github/workflows/release-evidence.yml), the [license/notice collector](test/collect-licenses.py) and its [7 passing unit tests](test/test_collect_licenses.py) are present; see [Test report](docs/TEST-REPORT.md). No actual OCI/release-evidence workflow run, SBOM/provenance/signature artifact or real built-image license/notice archive has been generated or verified, and distribution remains separately gated by explicit approval.

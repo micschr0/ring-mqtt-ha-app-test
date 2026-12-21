@@ -173,6 +173,7 @@ Keep Supervisor Protection Mode enabled, keep ingress and admin authorization in
 - [Migration](../docs/MIGRATION.md)
 - [Architecture](../docs/ARCHITECTURE.md)
 - [Release and acceptance evidence](../docs/RELEASE.md)
+- [Release artifacts and license evidence](../docs/RELEASE-ARTIFACTS.md)
 - [Test report](../docs/TEST-REPORT.md)
 - [Threat model](../docs/THREAT-MODEL.md)
 - [Security assessment](../docs/SECURITY-ASSESSMENT.md)
