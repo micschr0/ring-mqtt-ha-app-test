@@ -1,26 +1,21 @@
-# Ring-MQTT für Home Assistant – Teststand
+# Ring-MQTT für Home Assistant
 
-Ring-MQTT bindet Ring-Geräte über MQTT in Home Assistant ein und stellt unterstützte Kamera-Streams über RTSP bereit. Dieses Repository enthält die Home-Assistant-App **Ring-MQTT with Video Streaming (Test)**.
+Veröffentlichte v6-App `2026.12.8` für **AMD64** und Supervisor ab `2026.12.0`. `stage: stable`; manueller Start. Eine separate Frischinstallation von `2026.12.8` und die Abnahme für Ring und Medien stehen aus. Das App-Repository `https://github.com/micschr0/ring-mqtt-ha-app-test` liefert diese Version.
 
-**Stand `2026.12.1`: lokale Prüfung.** Es gibt keinen freigegebenen öffentlichen Kanal. Image-, Supervisor- und Gerätetests haben getrennte Abnahmestände; siehe [Testbericht](docs/TEST-REPORT.md).
+## Quelle und Build
 
-Dieses Repository basiert auf [Ring-MQTT Home Assistant](https://github.com/tsightler/ring-mqtt-ha-addon) und nutzt [Ring-MQTT](https://github.com/tsightler/ring-mqtt) von Tom Sightler sowie [go2rtc](https://github.com/AlexxIT/go2rtc) von Alexey Khit. Siehe [MIT-Lizenz](LICENSE) und [go2rtc-Lizenz](LICENSES/go2rtc-MIT.txt).
+Supervisor baut beim Installieren aus dem Quellpaket. Der Dockerfile holt den gepinnten Commit aus [`micschr0/ring-mqtt`](https://github.com/micschr0/ring-mqtt), erzeugt daraus ein Git-Tar und prüft die eingebettete Commit-ID und SHA-256 vor dem Extrahieren. Anwendungscode und Lockdatei werden unverändert aus dem Fork übernommen. Die [Release-Dokumentation](docs/RELEASE.md) hält fest, welche Nachweise noch ausstehen.
 
-## Lokal testen
+Laufzeit auf AMD64: Node.js `24.23.0` auf Alpine `3.25`, `ringstream` aus dem Fork und Alpines FFmpeg `9.1-r0` unter `/usr/bin/ffmpeg`. Go `1.27.4` baut den Helper; das Rezept übernimmt die Go- und Modul-Notices. Der Build verlangt die FFmpeg-Encoder `libx264`, `libopus` und `aac`.
 
-Auf dem Rechner mit dem Checkout aus einem geprüften Commit ein Archiv des App-Ordners erstellen: `git archive --format=tar COMMIT ring-mqtt > ring-mqtt.tar`. `COMMIT` durch den geprüften SHA ersetzen. Das Archiv auf dem vorgesehenen HA-OS-Testsystem in die Freigabe `share` übertragen, z. B. über eine vorhandene Samba-Freigabe.
+## Vor einem Update
 
-In Home Assistant die App **Terminal & SSH** öffnen. Dort muss das Archiv unter `/share/ring-mqtt.tar` und der zur Supervisor-Version passende, schreibbare App-Mount verfügbar sein. Prüfen, dass der Zielordner noch nicht existiert, bevor das Archiv entpackt wird:
+Ab `2026.12.7` enthält `stream_Source` keine Zugangsdaten mehr. Bestehende [Live- und Aufnahmekameras](ring-mqtt/DOCS.md#kamera-und-aufnahmen) auf getrennte Anmeldefelder umstellen.
 
-- **Supervisor `2026.12.0` mit `local_apps`-Mount:** `tar -xf /share/ring-mqtt.tar -C /local_apps`. Ziel: `/local_apps/ring-mqtt/config.yaml`.
-- **Supervisor `2025.12.2` mit `addons`-Mount:** `tar -xf /share/ring-mqtt.tar -C /addons`. Ziel: `/addons/ring-mqtt/config.yaml`.
+Die Repository-URL und der App-Slug bleiben gleich. Der Upgrade-Pfad von `2026.12.7` ist im isolierten Supervisor-Gast belegt; die Abnahme für Ring und Medien steht aus. Beim Wechsel von `2026.12.1` gelten die [Hinweise zu Kompatibilität, MQTT und Backup](ring-mqtt/DOCS.md#update-von-2026121). Für `aarch64`, `armhf` und `armv7` wird diese Version nicht angeboten.
 
-Die Pfade gelten **innerhalb der Terminal-App**. Der Supervisor selbst liest [`/data/apps/local`](https://github.com/home-assistant/supervisor/blob/8ee64eb99ba042c58a0321e11d3af9f88bce7599/supervisor/config.py#L43-L46) bzw. [`/data/addons/local`](https://github.com/home-assistant/supervisor/blob/382f0e8aef6f7ae8d58de6e91b62ffd9c246e580/supervisor/config.py#L38-L42). Fehlt der Mount, keinen gleichnamigen Ordner in der Terminal-App oder auf dem Host anlegen: Eine Terminal-Version mit passendem Mount verwenden.
+Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und den Prüfstand.
 
-Im App-Store **Nach Updates suchen** und Ring-MQTT unter **Lokale Apps** installieren. Das Manifest hat kein `image`-Feld. Supervisor baut aus dem Quellordner und benötigt Zugriff auf die gepinnten Basisimages, Quellen und Paketserver. [Supervisor `2026.12.0` unterstützt hier nur `amd64` und `aarch64`](docs/ARCHITECTURE.md#build-zuordnung); die erhaltenen 32-Bit-Buildziele sind keine Installationszusage. Ring-MQTT benötigt einen MQTT-Broker und öffnet die Anmeldung über **Weboberfläche öffnen**. Auf `2025.12.2` gilt außerdem der [Legacy-Ingress-Zugang](docs/MIGRATION.md#vor-der-umstellung). Store-Erkennung, Installation und Start wurden auf HA OS noch nicht bestätigt.
+## Lizenz
 
-- [Ring-MQTT-Optionen](ring-mqtt/DOCS.md) · [Migration, Backup, Rollback und Doorbell-2-Prüfraster](docs/MIGRATION.md)
-- [Sicherheitsbewertung](docs/SECURITY-ASSESSMENT.md) · [Threat Model](docs/THREAT-MODEL.md) · [Architektur](docs/ARCHITECTURE.md)
-- [Wartungs- und Freigabeprozess](docs/UPSTREAM-STRATEGY.md) · [Sicherheitsmeldung](SECURITY.md) · [Änderungen](CHANGELOG.md)
-
-Ring-MQTT verwendet die Ring-Cloud für Anmeldung und Medien. Die App macht aus einer Ring-Kamera keine dauerhaft streamende Überwachungskamera. Funktionen, unterstützte Geräte und Grenzen beschreibt die [Ring-MQTT-Dokumentation](https://github.com/tsightler/ring-mqtt/wiki).
+[Ring-MQTT](https://github.com/tsightler/ring-mqtt) stammt von Tom Sightler und Mitwirkenden ([MIT](LICENSE)). Dieses Repository enthält keine Binärdateien. Vor einer Verteilung fertiger Images sind die Lizenz- und gegebenenfalls Quellpflichten ihrer Komponenten separat nachzuweisen.

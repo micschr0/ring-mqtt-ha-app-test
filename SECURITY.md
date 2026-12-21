@@ -1,6 +1,6 @@
 # Sicherheit und Meldung
 
-Dieser Stand ist für eine separate Test-App vorgesehen. Die [Sicherheitsbewertung](docs/SECURITY-ASSESSMENT.md), das [Threat Model](docs/THREAT-MODEL.md) und der [Testbericht](docs/TEST-REPORT.md) beschreiben die belegten Grenzen.
+Dieser Stand ist für Tests vorgesehen. Die [Betriebsnotiz](docs/RELEASE.md) beschreibt die Berechtigungen und verbleibenden Prüfungen.
 
 Schutzmodus eingeschaltet lassen. Für Ring-Login Home Assistant über HTTPS und den vorgesehenen Ingress verwenden. MQTT-ACLs, TLS und RTSP-Portfreigaben sind Teil der Installation. RTSP und MQTT-Statusdaten können private Informationen transportieren. Backup und App-Protokolle wie Zugangsdaten behandeln.
 
