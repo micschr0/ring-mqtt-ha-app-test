@@ -1,6 +1,6 @@
 # Ring-MQTT Release Artifacts and License Evidence (AMD64)
 
-Documentation baseline: app `2026.12.8`, source-only AMD64 package, pinned
+Documentation date: `2026-12-21`. Documentation baseline: app `2026.12.8`, source-only AMD64 package, pinned
 Ring-MQTT fork commit `960b199afd02e36aa1d8c4badbde92807a92fe54` and raw Git
 archive SHA-256
 `424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14`.
@@ -8,24 +8,36 @@ This document describes the separate non-publishing release-evidence workflow
 ([`.github/workflows/release-evidence.yml`](../.github/workflows/release-evidence.yml))
 and the license/notice collection verifier
 ([`test/collect-licenses.py`](../test/collect-licenses.py)). It does not grant
-release approval and does not claim that the workflow has run.
+release approval. The workflow ran successfully in
+[run 50904491941](https://github.com/micschr0/ring-mqtt-ha-app-test/actions/runs/50904491941)
+on tested candidate commit `d6efb31c330a2df5b643c216590f7f418b9ca7ba` with
+`ring-mqtt` package tree `8f88ce22d0d3b9958fe9a5be972d4e3aa4ca5e1d`; the final
+documentation commit leaves `ring-mqtt/` unchanged, so the evidence binds to
+the same package tree.
 
 ## Status and scope
 
-**Not executed — evidence blocked pending an authorized runner:** no
-release-evidence workflow run has occurred locally or remotely for this change.
-The actual OCI image archive, SBOM attestation, BuildKit provenance attestation,
-keyless signature bundle, verification output, license manifest and packaged
-license/source archive remain **unverified and blocked** until an explicitly
-authorized runner run completes. No registry push, image publication, GitHub
-release, tag, package upload, deployment or release approval occurred.
+**Executed successfully (2026-12-21) — non-publishing evidence produced and
+verified:** [run 50904491941](https://github.com/micschr0/ring-mqtt-ha-app-test/actions/runs/50904491941)
+on `release/evidence` passed both the `build` and `sign` jobs for tested
+candidate commit `d6efb31...`/tree `8f88ce...`. The run produced and verified
+the OCI archive, SPDX SBOM attestation, BuildKit SLSA provenance attestation,
+keyless Cosign signature bundle over `SHA256SUMS`, license manifest and
+packaged license/notice archive. The downloaded signed artifact checksum and
+keyless signature were verified locally by the lead (`cosign verify-blob`:
+`Verified OK`). No registry push, image publication, GitHub release, tag,
+package upload, deployment or release approval occurred; the workflow remains
+non-publishing and distribution is separately gated.
 
-Local offline validation covers only Python unit tests with synthetic fixtures,
-documentation/link checks, static workflow linting, secret scanning and ordinary
-repository diff checks. It does not replace a real runner build. The existing
-[Release Evidence](RELEASE.md), [Test Report](TEST-REPORT.md),
-[Architecture](ARCHITECTURE.md) and [Fork Audit](FORK-AUDIT.md) documents
-continue to describe the wider candidate state and open acceptance gaps.
+The final documentation commit changes no file under `ring-mqtt/`, so the
+tested package tree remains `8f88ce...` and the evidence binds to the same
+tree. Local offline validation covers Python unit tests with synthetic
+fixtures, documentation/link checks, static workflow linting, secret scanning
+and ordinary repository diff checks; the real runner build and verification
+are recorded below. The [Release Evidence](RELEASE.md),
+[Test Report](TEST-REPORT.md), [Architecture](ARCHITECTURE.md) and
+[Fork Audit](FORK-AUDIT.md) documents describe the wider acceptance state and
+remaining operator gates.
 
 The workflow is deliberately **non-publishing**:
 
@@ -184,15 +196,74 @@ recorded. Any blocking issue makes the script exit non-zero and writes
 `status: "blocked"` with `distribution_ready: false`; the workflow stops before
 uploading or signing evidence.
 
-## Verification commands for a future authorized run
+## Executed run evidence (50904491941)
 
-These commands describe how a maintainer verifies the evidence produced by an
-authorized run. They are **not** evidence that the workflow has run. Replace
-the download step with the real run/artifact once approved.
+Run [50904491941](https://github.com/micschr0/ring-mqtt-ha-app-test/actions/runs/50904491941/attempts/1)
+(`release-evidence`, ref `refs/heads/release/evidence`, attempt 1; tested
+candidate `d6efb31c330a2df5b643c216590f7f418b9ca7ba`, source package tree
+`8f88ce22d0d3b9958fe9a5be972d4e3aa4ca5e1d`; `build` and `sign` jobs succeeded):
+
+- **OCI archive:** `ring-mqtt-app-amd64.oci.tar`, `130,578,944` bytes, SHA-256
+  `724f3822eca346ccd8cc1427d2e1e7a19cf534bff56221442bb6500306107e52`;
+  `linux/amd64` platform manifest
+  `sha256:ac141528b7041bfae623d54cd82c91a7d1780610e0ee724562d92a5ccab22d96`,
+  config `sha256:effca3e5b544a9cafd8fbfed3730c8a98a4bdace597ef2864ca0959ebd4f1443`
+  and layout index SHA-256
+  `e9bbc21bbf06f55f69c58900fad31a1a09a2bd82715cd0cd1f6f43201b221970`.
+  `test/verify-oci.py` verified the OCI layout and predicates
+  `https://spdx.dev/Document` and `https://slsa.dev/provenance/v1`, with
+  extracted attestations
+  `3fe4dfd12016027e81c6a169ff45f55960251ed0ffcf476112903f5d5d9f1cc2.sbom.spdx.json`
+  and
+  `113dc2d519c3189559db63b4450133f84ff1c42425332a9d05a0c8ae8e618711.provenance.intoto.json`.
+- **License and notice evidence:** `test/collect-licenses.py` reported
+  `status: pass`, `distribution_ready: true`, `blocking_issues: 0`,
+  `verified_components: 10/10`, `128` Alpine packages, `185` npm packages,
+  `25` Go modules, `227` collected files and `warnings: 0`. Repository
+  `LICENSE`, `LICENSES/Apache-2.0.txt` and
+  `LICENSES/rav1e-BSD-2-Clause.txt` were verified and archived;
+  `licenses/SHA256SUMS` is included in the outer `SHA256SUMS`.
+- **Checksums and signature:** outer `SHA256SUMS` and
+  `licenses/SHA256SUMS` verified; keyless `cosign sign-blob` produced
+  `SHA256SUMS.sigstore.json`. Workflow `cosign verify-blob` returned
+  `Verified OK` with certificate identity
+  `https://github.com/micschr0/ring-mqtt-ha-app-test/.github/workflows/release-evidence.yml@refs/heads/release/evidence`
+  and OIDC issuer `https://token.actions.githubusercontent.com`.
+  The downloaded signed artifact zip SHA-256 is
+  `7607219fca83fc73f9f78876b3d6eb79412afa3347faffbb7ab29e49b6fb0b4d`; the
+  lead verified the checksum and `cosign verify-blob` locally (`Verified OK`).
+- **Artifacts:** unsigned `ring-mqtt-release-evidence-unsigned`, artifact ID
+  `17483171356`, size `128,909,474` bytes, retention `1` day; signed
+  `ring-mqtt-release-evidence-signed`, artifact ID `17482767827`, size
+  `128,916,523` bytes, retention `90` days.
+- **`run-metadata.json`:** `schema: ring-mqtt-release-evidence/v1`,
+  `non_publishing: true`, repository `micschr0/ring-mqtt-ha-app-test`, commit
+  `d6efb31c330a2df5b643c216590f7f418b9ca7ba`, source package tree
+  `8f88ce22d0d3b9958fe9a5be972d4e3aa4ca5e1d`, app version `2026.12.8`, ref
+  `refs/heads/release/evidence`, run ID `50904491941`, attempt `1`, fork
+  `960b199afd02e36aa1d8c4badbde92807a92fe54` with archive SHA-256
+  `424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14`, Node
+  `24.23.0`, Go `1.27.5`, Alpine `3.25`, BuildKit
+  `moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c`,
+  Buildx `v0.39.1` (SHA-256 `903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4`),
+  Syft scanner
+  `docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430`
+  and Cosign `v3.1.6`.
+- **Non-publishing:** the run had no registry login/push, image publication,
+  release/tag creation, package upload or deployment. The only external writes
+  were the Actions artifact uploads and the keyless Sigstore transparency-log
+  entry for the evidence checksum.
+
+## Verification commands for the executed run
+
+These commands verify the evidence produced by run 50904491941; the workflow
+already ran the same checks on the runner and the lead verified the signature
+locally. Use signed artifact ID `17482767827` or a copy preserved before
+artifact retention expiry:
 
 ```bash
-# Download the signed artifact for the approved run (example tool; not run here).
-gh run download <run-id> -n ring-mqtt-release-evidence-signed -D evidence
+# Download the signed artifact for the executed run (or use a preserved copy before expiry).
+gh run download 50904491941 -n ring-mqtt-release-evidence-signed -D evidence
 cd evidence
 ```
 
@@ -352,7 +423,10 @@ that can be run offline are `python3 test/check-docs.py`,
   repositories allow up to 400 days, but this repository's public mode and
   portability make 90 days the practical cap). The intermediate unsigned
   artifact uses `retention-days: 1` and exists only to hand the build output to
-  the OIDC-scoped signing job.
+  the OIDC-scoped signing job. For run 50904491941, signed artifact
+  `17482767827` (`128,916,523` bytes) expires after 90 days and unsigned
+  artifact `17483171356` (`128,909,474` bytes) after 1 day; preserve a verified
+  copy of the signed bundle before expiry if durable retention is required.
 - Actions artifacts and logs are temporary and expire. They are **not** a
   durable release archive; a maintainer must copy the verified signed artifact
   and verification outputs to an approved long-term storage location before
@@ -376,25 +450,43 @@ that can be run offline are `python3 test/check-docs.py`,
 
 ## Required separate approval and unverified gaps
 
-This change provides the workflow, verification script, tests and this
-documentation only. **No actual release-evidence job ran locally or remotely.**
-The following remain unverified or blocked pending an authorized runner and
-separate release approval:
+Run 50904491941 verified the release-evidence pipeline on tested candidate
+`d6efb31`/tree `8f88ce`. **Distribution and publication remain blocked pending
+a separate explicit release approval** naming the target repository, ref,
+commit, app version, artifact checksums, signature identity, license evidence
+and verification results. The following were verified by run 50904491941:
 
-- actual BuildKit `v0.35.2` build of the current source package, pinned scanner
-  execution and SBOM/provenance attachment;
-- `test/verify-oci.py` against a real BuildKit OCI archive and real extracted
-  attestations (local tests cover only synthetic OCI fixtures);
-- `test/collect-licenses.py` against the real built image rootfs/metadata
-  (local tests cover synthetic fixtures; the script is intentionally strict
-  and will block distribution if any real package lacks recognized metadata or
-  a source reference);
+- actual BuildKit `v0.35.2` build of the current source package, pinned Syft
+  scanner `1.13.0` execution, SPDX/SLSA attestation binding and
+  `test/verify-oci.py` verification against the real OCI archive;
+- `test/collect-licenses.py` against the real built image metadata
+  (`status: pass`, `distribution_ready: true`, `10/10` required components,
+  `128` Alpine packages, `185` npm packages, `25` Go modules, `227` collected
+  files, `0` warnings, `0` blocking issues);
 - keyless `cosign sign-blob` using GitHub OIDC, Sigstore bundle generation,
-  identity/issuer verification and artifact upload/download in Actions;
-- actual license/notice archive content and checksum/signature verification
-  commands above;
-- any registry publication, image signature, release publication or deployment,
-  which are explicitly out of scope and require separate approval;
-- Ring login/2FA, real devices, media playback, Supervisor MQTT service
-  resolution and other candidate acceptance items tracked in
-  [Release Evidence](RELEASE.md) and [Test Report](TEST-REPORT.md).
+  certificate identity/issuer verification and signed/unsigned artifact
+  upload/download; the downloaded signed artifact checksum and local
+  `cosign verify-blob` check were confirmed by the lead;
+- actual license/notice archive contents, outer and license checksum files,
+  and run metadata.
+
+Remaining open items:
+
+- **Retention:** GitHub Actions artifacts and logs expire (signed artifact
+  `17482767827` after 90 days, unsigned `17483171356` after 1 day for run
+  50904491941); preserve a verified signed copy before expiry if the release
+  decision requires durable retention. The workflow does not rely on GitHub
+  attestation retention or `actions/attest-*`.
+- **Publication and distribution:** any registry push, image signature or
+  publication, GitHub release, tag, package upload or deployment is explicitly
+  out of scope and requires separate approval; none occurred.
+- **Other operator gates:** real Ring login/2FA, devices, media playback,
+  hardware, actual app MQTT broker connection after Ring login and Supervisor
+  MQTT service resolution, browser test (`CHROME_BIN`), hosted Renovate and
+  branch protection, runtime Protection Mode/AppArmor/UID/`CapEff`
+  measurements, `verify-supervisor-lab` preflight and non-AMD64 architectures
+  remain open as tracked in [Release Evidence](RELEASE.md) and
+  [Test Report](TEST-REPORT.md).
+- **Local execution limits:** the BuildKit/OCI/license pipeline was not run
+  locally in this sandbox because its Docker daemon cannot execute build `RUN`
+  steps or start containers; local tests cover synthetic fixtures only.

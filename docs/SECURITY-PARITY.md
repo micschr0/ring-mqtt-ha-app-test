@@ -103,11 +103,13 @@ runtime layout assumptions stay explicit. The concrete manifest boundaries are:
   options and capability set (with optional host feature-flag drops).
 - Effective UID, effective Linux capabilities, seccomp/AppArmor attachment,
   mount flags and Protection Mode status must be checked on the target host
-  with Protection Mode enabled. No live container was started for this task
-  (the local Docker daemon can build scratch images but cannot start containers
-  because of the runc/session keyring restriction), so these runtime properties
-  are not claimed as live-verified here. The `/data` state file and HTTP
-  controls are covered by synthetic tests only.
+  with Protection Mode enabled. No live container was started locally (the
+  local Docker daemon can build scratch images but cannot start containers
+  because of the runc/session keyring restriction); external run 50904493066
+  passed synthetic Supervisor guest checks on candidate `d6efb31`/tree
+  `8f88ce`, but effective UID, capabilities, AppArmor/Protection Mode and mount
+  flags on a target host are not live-verified here. The `/data` state file
+  and HTTP controls are covered by synthetic tests.
 
 ### Environment filtering audit
 
@@ -120,11 +122,15 @@ runtime layout assumptions stay explicit. The concrete manifest boundaries are:
 | Go FFmpeg child (`ringstream/ffmpeg.go`) | `mediaCommand` sets `cmd.Env = []string{"PATH=" + os.Getenv("PATH")}` | Fork `ringstream/auth_test.go:TestMediaChildEnvironment` runs in `test/fork-tests.sh` (`go test ./...`); `test/fork-security.mjs` also asserts the source invariant and test presence |
 
 Local gap: container start, MQTT broker connection, RTSP listener behavior and
-the full Go helper were not exercised in a container because Docker cannot
-start containers here. `test/fork-tests.sh` exercises the fork's Node and Go
-tests on the host, and `test/fork-fixture.sh` exercises the launcher and
-hardened HTTP service on the host. `verify-amd64.yml` contains the synthetic
-container checks for CI, but it was not executed locally.
+the full Go helper were not exercised locally because Docker cannot start
+containers here. `test/fork-tests.sh` exercises the fork's Node and Go tests on
+the host, and `test/fork-fixture.sh` exercises the launcher and hardened HTTP
+service on the host. On candidate `d6efb31`/tree `8f88ce`, `verify-amd64` run
+[50904493376](https://github.com/micschr0/ring-mqtt-ha-app-test/actions/runs/50904493376)
+passed the synthetic container checks and `verify-supervisor-app` run
+[50904493066](https://github.com/micschr0/ring-mqtt-ha-app-test/actions/runs/50904493066)
+passed the media-helper checks; the app still did not connect to the MQTT
+broker because the synthetic test used no Ring token.
 
 ## T13: app-side HTTP security parity
 
@@ -166,7 +172,7 @@ the synthetic container request.
 | MQTT option denylist, proxy and TLS | Fork `lib/mqtt-options.js` rejects protocol/host/port/path/socket/ws/lookup/agent options and `rejectUnauthorized=false`; Supervisor rejects non-local plaintext, ambient proxy, plaintext SOCKS/Unix-socket/WebSocket options and requires Supervisor MQTT service match | `test/fork-security.mjs`: denylist options, positional options, non-MQTT transport, TLS verification, missing key and TLS options on plaintext rejected; `test/supervisor-startup.mjs`: foreign host, wrong port, TLS with auto credentials, plaintext proxy/Unix/WebSocket, ambient proxy, wrong service host/port/TLS/credentials; mixed-case local host accepted |
 | Environment filtering | Launcher deletes token/socket; fork config deletes `HAMQTTUSER`/`HAMQTTPASS`; fork media env and Go FFmpeg are `PATH` only; streamer adds only `RING_RTSP_USER`/`PASS` | `test/supervisor-startup.mjs`, `test/fork-security.mjs`, fork `test/media-environment.test.js`, fork `ringstream/auth_test.go:TestMediaChildEnvironment` in `test/fork-tests.sh` |
 | Debug/log redaction | Launcher replaces the `debug` formatter/logger with a six-message allowlist and empty strings for `ring-mqtt`; ignores other namespaces; fork config uses `<hidden>`; fork device logger prefers `maskedMessage` (`<camera_info>`, `maskedMessage`) | `test/supervisor-startup.mjs` injects raw errors, format strings and synthetic secrets with `DEBUG=*` and asserts no secret or off-allowlist namespace appears; `test/fork-security.mjs` asserts MQTT discovery diagnostics hide the password; fork `test/media-environment.test.js` asserts MQTT diagnostics omit credentials; fork `test/recording-discovery.test.js` runs in `test/fork-fixture.sh` |
-| RTSP credential masking | v6 publishes credential-free `stream_Source` (`rtsp://<host>:8554/<id>_live`); ringstream receives credentials via environment, gates LAN readers with auth, and keeps the child FFmpeg environment to `PATH` | Fork `test/recording-discovery.test.js` asserts synthetic username/password and encoded forms never appear in published camera info; fork `ringstream/auth_test.go` tests loopback-only incomplete credentials, authenticated LAN reader, `401` before activation and `403` publication denial; `test/fork-security.mjs` checks helper argv/environment; `verify-amd64.yml` checks helper control/RTSP startup (not run locally) |
+| RTSP credential masking | v6 publishes credential-free `stream_Source` (`rtsp://<host>:8554/<id>_live`); ringstream receives credentials via environment, gates LAN readers with auth, and keeps the child FFmpeg environment to `PATH` | Fork `test/recording-discovery.test.js` asserts synthetic username/password and encoded forms never appear in published camera info; fork `ringstream/auth_test.go` tests loopback-only incomplete credentials, authenticated LAN reader, `401` before activation and `403` publication denial; `test/fork-security.mjs` checks helper argv/environment; `verify-amd64` run 50904493376 checked helper control/RTSP startup and `verify-supervisor-app` run 50904493066 checked the media helper on the container network |
 | `X-Powered-By` and HTTP security headers | App-side `ring-mqtt/web-hardening.mjs` (see above); no fork edit | `test/fork-security.mjs` and `verify-amd64.yml` header assertions |
 
 ### Superseded prototype tests and their v6 disposition
@@ -178,9 +184,9 @@ prototype).
 | --- | --- |
 | `tests/app-security.test.mjs` | Ingress peer/admin checks, MQTT option/TLS policy, state privacy, RTSP credential-free publication and env restrictions are replaced by `test/fork-security.mjs` plus fork tests (`local-compatibility.test.js`, `recording-discovery.test.js`, `ringstream/*_test.go`) and `test/supervisor-startup.mjs`. Retired pieces: `ingressOnly` (v6 requires admin identity), `allow_insecure_mqtt` remote plaintext opt-in (v6 allows only local `mqtt://core-mosquitto:1883` or TLS), go2rtc `${VAR}` file-literal test (go2rtc is gone), auto-generated `/data/rtsp-password` (v6 uses explicit `livestream_user`/`livestream_pass` and ringstream auth), legacy Supervisor Basic fallback, and `rtspUserInfo` in discovery URLs (v6 URLs omit credentials). The old `maskRtspCredentials` log test is retired because the published URL no longer contains credentials; a dedicated fork log-masking test is still a follow-up. |
 | `tests/web-service.test.mjs` | Covered by `test/fork-security.mjs` (headers, peer/admin gates, POST header, 8kb limit, rate limit/expiry, attempt isolation, no token responses) and fork `local-compatibility.test.js`/`login-persistence.test.js` in `test/fork-tests.sh`. Retired: `/healthz` (no health endpoint by design, see T3 gap) and Supervisor `2025.12` Basic fallback (v6 requires `2026.12.0+`). The old per-browser 32-hex nonce map is replaced by fork UUID attempts; explicit `Origin`/preflight rejection tests remain fork follow-ups. |
-| `tests/image-smoke.sh` | Replaced by `verify-amd64.yml` source-only build/label/synthetic-start smoke and by host tests `test/fork-fixture.sh`/`test/fork-security.mjs`. Retired v5-only checks: S6/Bashio caches, `/tmp/.bashio`, `/data/rtsp-password`, mosquitto CLI scripts, go2rtc and dev image. The v6 smoke was not run locally because Docker cannot start containers. |
+| `tests/image-smoke.sh` | Replaced by `verify-amd64.yml` source-only build/label/synthetic-start smoke and by host tests `test/fork-fixture.sh`/`test/fork-security.mjs`. Retired v5-only checks: S6/Bashio caches, `/tmp/.bashio`, `/data/rtsp-password`, mosquitto CLI scripts, go2rtc and dev image. The v6 smoke passed in `verify-amd64` run 50904493376; it was not run locally because Docker cannot start containers. |
 | `tests/host-images.sh` | Multi-platform/pinned build orchestration is superseded by the T5/T10 pins, `verify-amd64.yml` (pinned BuildKit v0.35.2), `test/verify-pins.py` (official registry/APK checks) and the ported `test/verify-oci.py`/`test/test_verify_oci.py`. The app is AMD64-only (`arch: [amd64]`) so the four-platform matrix is retired; full SBOM/provenance export is not part of the v6 AMD64 CI smoke (the verifier itself is unit-tested). Build-context/secret exclusion is now checked by `test/check-build-context.sh`. |
-| `tests/ringstream-smoke.mjs` | Core ringstream behavior lives in fork Go tests (`go test ./...`/`go vet ./...` in `test/fork-tests.sh`) plus Node `recording-discovery.test.js` and `test/fork-security.mjs`. `verify-amd64.yml` covers helper control `hello`, RTSP `OPTIONS`, and FFmpeg encoders in the synthetic container (not run locally). Full event-recording/transcode end-to-end smoke is not ported to the base CI fixture; it requires the container/image runtime and remains a CI-only/lab gap. |
+| `tests/ringstream-smoke.mjs` | Core ringstream behavior lives in fork Go tests (`go test ./...`/`go vet ./...` in `test/fork-tests.sh`) plus Node `recording-discovery.test.js` and `test/fork-security.mjs`. `verify-amd64` run 50904493376 covers helper control `hello`, RTSP `OPTIONS`, and FFmpeg encoders in the synthetic container (passed in that run; not run locally). Full event-recording/transcode end-to-end smoke is not ported to the base CI fixture; it requires the container/image runtime and remains a CI-only/lab gap. |
 | `tests/supervisor-smoke.mjs` | Replaced by the Unix-socket Supervisor fixtures in `test/supervisor-startup.mjs` and `verify-amd64.yml` (no bearer token required or accepted; `SUPERVISOR_SOCKET` only). `test/supervisor-startup.mjs` asserts all legacy token env vars are deleted and requests carry no `Authorization` header. The old HTTP port-80 bearer fixture is retired. |
 | `tests/supervisor-schema.py` | Adapted as standalone `test/supervisor-schema.py` pinned to Supervisor 2026.12.0 commit `8ee64eb99ba0`, run in `.github/workflows/ci.yml`; validates app/repository manifests, unknown-key rejection, version sync and security rating. The old GitHub workflow matrix assertions were retired with the old workflow. |
 | `tests/test_host_smoke.py` | Retired with `image-smoke.sh` and `host-images.sh` (it stubbed their Docker CLI calls and cleanup traps). The replacement logic/coverage is in `test/check-build-context.sh`, `test/test_verify_oci.py`, `test/supervisor-app-acceptance.sh` and `test/supervisor-lab-readiness.sh`; the new `verify-amd64.yml` shell has actionlint validation but no fake-Docker unit harness. |
@@ -222,20 +228,27 @@ prototype).
 ## Unverified runtime gaps
 
 - The local Docker daemon can build scratch/tooling images but cannot start
-  containers (`runc`/session keyring error). No container was run, so the
-  image build with `RUN`, live container startup, effective UID/capabilities,
-  AppArmor/Protection Mode, `/data`/`/ssl` mount flags, Supervisor socket
-  permissions, ingress container network peer behavior, RTSP listener,
-  FFmpeg runtime, and MQTT broker connection are **not** verified live here.
-- `verify-amd64.yml`, `verify-supervisor-app.yml` and
-  `verify-supervisor-lab.yml` runtime paths were not executed locally.
+  containers (`runc`/session keyring error). Local container startup, effective
+  UID/capabilities, AppArmor/Protection Mode, `/data`/`/ssl` mount flags,
+  Supervisor socket permissions on a target host, host RTSP listener behavior
+  and real MQTT broker connection were **not** measured locally. External
+  candidate runs 50904493376 (`verify-amd64`) and 50904493066
+  (`verify-supervisor-app`) exercised the image build with `RUN`, synthetic
+  container startup, Supervisor socket queries, ingress/header checks, RTSP
+  helper checks, Supervisor install/start/upgrade/restore and the synthetic
+  broker reachability/options path; they did not prove a real Ring login or
+  app MQTT connection.
+- `verify-amd64.yml` and `verify-supervisor-app.yml` runtime paths passed in
+  the external runs above, while `verify-supervisor-lab.yml` was not executed.
   `actionlint` passed for all workflows; acceptance/readiness logic tests are
-  synthetic shell tests. `verify-supervisor-lab.yml` and the app workflow
-  remain host/lab evidence for a later run, not part of this task's local
-  proof.
-- No live Supervisor install/start/upgrade/restore or Protection Mode toggle
-  was exercised; Supervisor behavior cited above is source-level from tag
-  `2026.12.0`.
+  synthetic shell tests. `verify-supervisor-lab.yml`, real Ring/media/hardware,
+  browser (`CHROME_BIN`), hosted Renovate/branch protection, runtime
+  Protection Mode/AppArmor/UID/capability measurements and separate
+  publication/distribution approval remain open; see
+  [Release Evidence](RELEASE.md#evidence) and [Test Report](TEST-REPORT.md).
+- No live Supervisor install/start/upgrade/restore was exercised locally
+  (external run 50904493066 exercised it in disposable guests); Supervisor
+  behavior cited above is source-level from tag `2026.12.0`.
 - The fork browser test (`test/web-template.browser.test.js`) is skipped when
   `CHROME_BIN` is unset. The fork's full test suite (including Go tests and dev
   dependency tests) is run by `test/fork-tests.sh`; `test/fork-fixture.sh`
