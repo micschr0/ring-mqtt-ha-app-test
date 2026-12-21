@@ -1,6 +1,6 @@
 # Operations Guide
 
-This guide covers day-to-day operation of Ring-MQTT `2026.12.8` on Home Assistant OS (AMD64, stable Supervisor `2026.12.0` or newer). It replaces older per-prototype logging notes. Baseline for this guide: source commit `0edb41b`, consolidation date `2026-12-21`; app options and manifest fields are documented in [App Documentation](../ring-mqtt/DOCS.md).
+This guide covers day-to-day operation of Ring-MQTT `2026.12.8` on Home Assistant OS (AMD64, stable Supervisor `2026.12.0` or newer). It replaces older per-prototype logging notes. Documentation date: `2026-12-21`; current status: consolidation candidate from `integration/v6-main` base commit `0c4585f` plus current T1/T7/T11 changes (not final local `main`; current-HEAD guest/Docker acceptance is open, see [Release Evidence](RELEASE.md#evidence)). App options and manifest fields are documented in [App Documentation](../ring-mqtt/DOCS.md); security parity and HTTP header details are in [Security Parity](SECURITY-PARITY.md).
 
 ## Logging and debug
 
@@ -43,7 +43,11 @@ Available observation signals:
 - **Ring and MQTT reconnect logs:** the allowlisted reconnect messages require `debug: true`. Absence of a log line is not proof of health; check the app state and broker side separately.
 - **Media helper:** the Node streamer process tries to restart the Go `ringstream` helper after an unexpected exit while not shutting down. That is an in-process restart of the helper, not a Supervisor watchdog for the app container. Live/recorded media and RTSP readiness still require an authorized client check.
 
-Startup contract failures (missing Supervisor socket, Supervisor older than `2026.12.0`, invalid `debug`, unsupported plaintext MQTT host/port/transport, TLS with automatic credentials, missing MQTT service credentials) stop the launcher with exit code `1` and a `Ring-MQTT startup blocked:` line where applicable. Check the app log and options, fix the cause and start again. A healthy-looking container or the startup line alone is not a media or Ring login test; real Ring and media acceptance remains open as noted in [Release evidence](RELEASE.md#v6-acceptance).
+Startup contract failures (missing Supervisor socket, Supervisor older than `2026.12.0`, invalid `debug`, unsupported plaintext MQTT host/port/transport, TLS with automatic credentials, missing MQTT service credentials) stop the launcher with exit code `1` and a `Ring-MQTT startup blocked:` line where applicable. Check the app log and options, fix the cause and start again. A healthy-looking container or the startup line alone is not a media or Ring login test; real Ring and media acceptance remains open as noted in [Release evidence](RELEASE.md#evidence).
+
+## Upgrade from 2026.12.1
+
+For the canonical identity `0d33c41d_ring_mqtt_test`, stop before major option changes, keep an encrypted backup and update in place without uninstalling. On update from authentic `2026.12.1` (commit `0979af3`, tree `20047ef`; old S6/Bashio overlay), Supervisor writes `/data/options.json` with the candidate schema: removed keys (`branch`, `legacy_ingress_password`, `allow_insecure_mqtt` and any legacy `legacy_ingress_admin_ids`) are ignored/filtered from the app-visible file, retained shared options are preserved, and old string `debug: "false"` becomes boolean `false`. Incompatible old debug strings can block candidate validation; set/remove them first. Supervisor API metadata may show stale retired keys until options are resaved; `/data/options.json` may legitimately change while private `/data/ring-state.json` content and mode `0600` and `/data` directory mode are preserved. The old automatic RTSP password default is retired, and `stream_Source` is credential-free. A backup restore of a `2026.12.1` app backup returns the old version, old-schema options and data under the same ID. Fresh `2026.12.8` installation is covered by a separate clean-guest workflow matrix job (not yet run for the current candidate). See [Migration](MIGRATION.md) and [Release Evidence](RELEASE.md#evidence).
 
 ## Restart and reconnect
 
@@ -51,7 +55,7 @@ Startup contract failures (missing Supervisor socket, Supervisor older than `202
 - **Network reconnect:** the Ring client and MQTT client retry after network loss. MQTT uses a clean session and restores subscriptions on reconnect; retained command deliveries are ignored. Discovery and state are republished when the connection is re-established. Check the broker log for the app's reconnect and verify entities after connectivity returns.
 - **Media sessions:** stop/reopen the Generic Camera or RTSP client after restarting the app. Existing streams end with the app; the helper starts cameras on demand again.
 - **Home Assistant restart:** the app detects the Home Assistant status topic and republishes discovery/state. Entity IDs and unique IDs should remain stable for the same app data; verify by comparing a few entity IDs and states. If entities are missing, check the same broker, MQTT integration discovery, app state and broker logs.
-- **Ingress 403:** verify the session is a Home Assistant administrator and that Supervisor supplies `X-Remote-User-Id` and `X-Remote-User-Groups: system-admin` through ingress. Do not expose port `55123` or bypass ingress; older Supervisor versions and the retired `legacy_ingress_password` are unsupported.
+- **Ingress 403:** verify the session is a Home Assistant administrator and that Supervisor supplies `X-Remote-User-Id` and `X-Remote-User-Groups: system-admin` through ingress. Do not expose port `55123` or bypass ingress; older Supervisor versions and the retired `legacy_ingress_password` are unsupported. App-side HTTP responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`, `Permissions-Policy` and no `X-Powered-By`; see [Security Parity](SECURITY-PARITY.md).
 - **No MQTT connection:** verify `mqtt_url`, port and scheme. Local plaintext is allowed only for `core-mosquitto:1883` and must match the Supervisor MQTT service. External brokers require `mqtts://`, explicit credentials, valid CA/hostname verification and `mqtt_options` only as documented. Check broker ACLs and whether the Home Assistant MQTT integration uses the same broker.
 
 ## Backup and restore
@@ -122,7 +126,7 @@ Empty retained payloads remove the retained value from a broker; they cannot rem
 
 ## App state files
 
-- `/data/options.json` and `/data/ring-state.json` belong to the app container data directory managed by Supervisor. Do not manually edit them while the app is running; if you must replace them, stop the app, keep the file modes (`0600` for state), keep the app's ownership and use a backup first.
+- `/data/options.json` and `/data/ring-state.json` belong to the app container data directory managed by Supervisor. Do not manually edit them while the app is running; if you must replace them, stop the app, keep the file modes (`0600` for state), keep the app's ownership and use a backup first. During an update, `/data/options.json` may be filtered/coerced to the new schema while `/data/ring-state.json` is preserved; do not copy files between app identities.
 - Never copy a refresh token between identities or accounts. A restore or copy with an old token can fail or overwrite a newer rotated token.
 - `/ssl` is read-only to the app but readable by any code in the app container; protect host access to those files and keep Protection Mode enabled.
 - Logs and screenshots are not backups of state; follow the [safe log sharing](#safe-log-sharing) rules before sharing them.

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016
 # Synthetic proof for the guest logic in
-# .github/workflows/verify-supervisor-app.yml: the fetch refspec remap, the
-# repository identity check, numeric version ordering and the restore gate
-# ordering. It also checks the workflow's trigger and hard constraints.
+# .github/workflows/verify-supervisor-app.yml: dynamic candidate binding,
+# the 2026.12.1 baseline constants, the fetch refspec remap, option filtering,
+# repository identity, numeric version ordering, fresh-install path and the
+# restore gate ordering. It also checks the workflow's trigger and hard
+# constraints.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,22 +25,25 @@ pass() { printf 'PASS %s\n' "$1"; }
 die() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
 
 extract guest-script-begin guest-script-end > "$work/guest.sh"
+extract fresh-guest-script-begin fresh-guest-script-end > "$work/fresh-guest.sh"
 extract logic-begin logic-end > "$work/logic.sh"
 extract restore-gates-begin restore-gates-end > "$work/restore.sh"
 extract entity-logic-begin entity-logic-end > "$work/entity_logic.py"
 extract entity-script-begin entity-script-end > "$work/entity.py"
 
 bash -n "$work/guest.sh"
+bash -n "$work/fresh-guest.sh"
+bash -n "$work/logic.sh"
 if command -v shellcheck >/dev/null 2>&1; then
     shellcheck -s sh -x "$work/guest.sh"
+    shellcheck -s sh -x "$work/fresh-guest.sh"
 fi
-pass 'guest script syntax'
+pass 'guest scripts syntax'
 
 python3 -m py_compile "$work/entity.py"
 pass 'entity helper syntax'
 
 REPO_URL='https://github.com/micschr0/ring-mqtt-ha-app-test'
-ORIGINAL_FETCH=
 # shellcheck disable=SC1091
 . "$work/logic.sh"
 
@@ -47,11 +53,14 @@ baseline=$(fetch_refspec baseline)
 [[ $baseline != *':refs/remotes/origin/main'* ]] ||
     die 'baseline refspec can move origin/main'
 candidate=$(fetch_refspec candidate)
-[[ $candidate == '+refs/heads/main:refs/remotes/origin/main' ]] ||
-    die 'candidate refspec is not the canonical main refspec'
-ORIGINAL_FETCH='+refs/heads/*:refs/remotes/origin/*'
-[[ $(fetch_refspec candidate) == "$ORIGINAL_FETCH" ]] ||
-    die 'candidate refspec does not reuse the recorded original'
+[[ $candidate == '+refs/heads/verify/supervisor-app:refs/remotes/origin/verify-supervisor-app' ]] ||
+    die 'candidate refspec is not the pinned verify/supervisor-app refspec'
+[[ $candidate != *':refs/remotes/origin/main'* ]] ||
+    die 'candidate refspec can move the pinned origin/main'
+[[ $candidate != "$baseline" ]] || die 'candidate refspec reuses the baseline refspec'
+if fetch_refspec other >/dev/null 2>&1; then
+    die 'unknown refspec name was accepted'
+fi
 pass 'refspec remap decision'
 
 [[ $(repository_id "$REPO_URL") == 0d33c41d ]] ||
@@ -64,8 +73,8 @@ pass 'refspec remap decision'
     die 'derived full app id is wrong'
 pass 'repository identity'
 
-version_lt 2026.12.7 2026.12.8 || die 'baseline must sort before candidate'
-if version_lt 2026.12.8 2026.12.7; then die 'candidate must not sort before baseline'; fi
+version_lt 2026.12.1 2026.12.8 || die '2026.12.1 baseline must sort before 2026.12.8'
+if version_lt 2026.12.8 2026.12.1; then die 'candidate must not sort before baseline'; fi
 if version_lt 2026.12.8 2026.12.8; then die 'equal versions must not compare less'; fi
 version_lt 2026.12.9 2026.12.10 || die 'version comparison must be numeric'
 set +e
@@ -108,6 +117,12 @@ done
 # shellcheck disable=SC2016
 grep -Fq 'ha backups restore "$BACKUP_SLUG" --app "$APP_ID"' "$work/restore.sh" ||
     die 'restore is not the app-scoped Supervisor restore'
+grep -Fq 'assert_identity "$BASELINE_VERSION" "$BASELINE_STAGE" "restore"' "$work/restore.sh" ||
+    die 'restore does not expect the 2026.12.1 experimental baseline'
+grep -Fq 'restore did not restore the retired 2026.12.1 options' "$work/restore.sh" ||
+    die 'restore does not verify the retired baseline options'
+grep -Fq 'restored ring-state digest' "$work/restore.sh" ||
+    die 'restore does not verify the private state digest'
 pass 'restore assertion ordering'
 
 python3 - "$work/entity_logic.py" <<'PY'
@@ -154,6 +169,138 @@ grep -Fq "CUSTOM_ENTITY_ID='binary_sensor.ring_mqtt_lab_entity'" "$work/guest.sh
 grep -Fq "CUSTOM_ENTITY_NAME='Ring MQTT Lab Custom'" "$work/guest.sh" ||
     die 'custom friendly name is missing'
 pass 'entity fixture constants'
+
+if grep -Eq '/(home|Users|root)/' "$work/guest.sh" "$work/fresh-guest.sh" "$work/logic.sh" \
+    "$work/restore.sh" "$work/entity.py"; then
+    die 'extracted test logic contains a local host path'
+fi
+for script in guest.sh fresh-guest.sh; do
+    grep -Fq "REPO_URL='https://github.com/micschr0/ring-mqtt-ha-app-test'" "$work/$script" ||
+        die "$script: canonical repository URL is missing"
+    grep -Fq "REPO_ID='0d33c41d'" "$work/$script" ||
+        die "$script: canonical repository ID is missing"
+    grep -Fq "APP_ID='0d33c41d_ring_mqtt_test'" "$work/$script" ||
+        die "$script: canonical app ID is missing"
+    [ "$(grep -Fc "CANDIDATE_SHA='__CANDIDATE_SHA__'" "$work/$script")" -eq 1 ] ||
+        die "$script: candidate SHA placeholder is not unique"
+    [ "$(grep -Fc "CANDIDATE_TREE='__CANDIDATE_TREE__'" "$work/$script")" -eq 1 ] ||
+        die "$script: candidate tree placeholder is not unique"
+    grep -Fq "CANDIDATE_VERSION='2026.12.8'" "$work/$script" ||
+        die "$script: candidate version is missing"
+    grep -Fq "CANDIDATE_FORK='960b199afd02e36aa1d8c4badbde92807a92fe54'" "$work/$script" ||
+        die "$script: candidate fork marker expectation is missing"
+    if grep -Fq 'ha apps uninstall' "$work/$script"; then
+        die "$script: baseline uninstallation must not be used"
+    fi
+done
+pass 'candidate binding placeholders'
+
+grep -Fq "BASELINE_SHA='0979af33180daa0c650c70f7ad7c4861ee608920'" "$work/guest.sh" ||
+    die '2026.12.1 baseline commit is not pinned'
+grep -Fq "BASELINE_TREE='20047ef79389451b5b2486fe1b0531a1a335deea'" "$work/guest.sh" ||
+    die '2026.12.1 baseline package tree is not pinned'
+grep -Fq "BASELINE_VERSION='2026.12.1'" "$work/guest.sh" ||
+    die '2026.12.1 baseline version is not pinned'
+grep -Fq "BASELINE_STAGE='experimental'" "$work/guest.sh" ||
+    die '2026.12.1 baseline stage is not experimental'
+if grep -Fq 'BASELINE_FORK' "$work/guest.sh" "$work/fresh-guest.sh"; then
+    die '2026.12.1 baseline must not carry a fork marker expectation'
+fi
+if grep -Eq '474950a9523299b50fbe6095e8534f4245d709a4|afa7ca29cf23dc9b746608be7c80c2a2c77fa321|1690ccee291fbc6d50860b3ca2f82e760357d781|79e12085d68ba34d612f84e4a604fc162f626993|f37a6b0a9e6d53f8119722ea1360bc9e8be10162' "$workflow"; then
+    die 'workflow still contains stale candidate or historical baseline hashes'
+fi
+grep -Fq 'CANDIDATE_SHA=$GITHUB_SHA' "$workflow" ||
+    die 'candidate SHA is not bound to the triggering HEAD'
+grep -Fq 'CANDIDATE_SHA == "$GITHUB_SHA"' "$workflow" ||
+    die 'workflow does not assert candidate SHA equals GITHUB_SHA'
+grep -Fq 'git/commits/$CANDIDATE_SHA' "$workflow" ||
+    die 'workflow does not resolve the triggering commit through the GitHub API'
+grep -Fq 'git/trees/$root_tree' "$workflow" ||
+    die 'workflow does not resolve the root tree through the GitHub API'
+grep -Fq 'select(.path == "ring-mqtt" and .type == "tree")' "$workflow" ||
+    die 'workflow does not select the ring-mqtt tree entry'
+grep -Fq 'CANDIDATE_SHA=%s\nCANDIDATE_TREE=%s' "$workflow" ||
+    die 'workflow does not export the resolved candidate SHA and tree'
+grep -Fq 'text.count(token) != 1' "$workflow" ||
+    die 'workflow does not enforce exact placeholder injection'
+pass 'dynamic candidate binding and 2026.12.1 baseline pin'
+
+grep -Fq "SHARED_OPTION_KEYS='" "$work/guest.sh" ||
+    die 'upgrade guest does not define retained shared option keys'
+grep -Fq "REMOVED_OPTION_KEYS='[\"branch\",\"legacy_ingress_password\",\"allow_insecure_mqtt\",\"legacy_ingress_admin_ids\"]'" "$work/guest.sh" ||
+    die 'upgrade guest does not define the retired option keys'
+grep -Fq '"debug":"false"' "$work/guest.sh" ||
+    die 'baseline options do not exercise the old string debug type'
+grep -Fq '.data.options.debug == "false"' "$work/guest.sh" ||
+    die 'baseline API assertion does not check the string debug option'
+grep -Fq 'assert_candidate_option_keys' "$work/guest.sh" ||
+    die 'upgrade guest does not check candidate option keys'
+grep -Fq 'assert_no_removed_options' "$work/guest.sh" ||
+    die 'upgrade guest does not check removed option filtering'
+if ! grep -Fq 'OPTION-API-DIFF' "$work/guest.sh" ||
+    ! grep -Fq 'OPTION-FILE-DIFF' "$work/guest.sh"; then
+    die 'upgrade guest does not record option differences'
+fi
+grep -Fq 'upgrade /data/ring-state.json digest' "$work/guest.sh" ||
+    die 'upgrade guest does not verify private state preservation'
+if ! grep -Fq 'upgrade retained Supervisor API shared options' "$work/guest.sh" ||
+    ! grep -Fq 'upgrade retained app-visible shared options' "$work/guest.sh"; then
+    die 'upgrade guest does not verify retained shared options'
+fi
+if grep -Fq 'assert_eq "$UPGRADE_OPTIONS" "$BASELINE_OPTIONS"' "$work/guest.sh"; then
+    die 'upgrade guest still asserts an identical whole options digest'
+fi
+grep -Fq 'assert_no_fork baseline' "$work/guest.sh" ||
+    die 'baseline start does not assert the absence of the fork marker'
+grep -Fq 'assert_no_fork restore' "$work/guest.sh" ||
+    die 'baseline restore does not assert the absence of the fork marker'
+grep -Fq 'assert_fork "$CANDIDATE_FORK" upgrade' "$work/guest.sh" ||
+    die 'upgrade does not assert the candidate fork marker'
+grep -Fq 'ha apps update "$APP_ID"' "$work/guest.sh" ||
+    die 'upgrade does not use the in-place Supervisor update'
+grep -Fq 'ha apps install "$APP_ID"' "$work/guest.sh" ||
+    die 'baseline install is missing'
+pass 'baseline options and upgrade gates'
+
+mapfile -t fresh_gates < <(sed -n 's/^gate //p' "$work/fresh-guest.sh")
+fresh_expected=(
+    boot-readiness
+    repository-identity
+    store-candidate
+    fresh-default-options
+    configure-fresh
+    fresh-install
+)
+[[ ${fresh_gates[*]} == "${fresh_expected[*]}" ]] ||
+    die "fresh-install gates differ: ${fresh_gates[*]}"
+grep -Fq 'fresh install target is already installed' "$work/fresh-guest.sh" ||
+    die 'fresh install does not refuse an existing installation'
+grep -Fq 'fresh install app data already exists' "$work/fresh-guest.sh" ||
+    die 'fresh install does not refuse dirty app data'
+grep -Fq 'ha apps install "$APP_ID"' "$work/fresh-guest.sh" ||
+    die 'fresh install does not install the candidate'
+if grep -Fq 'ha apps update "$APP_ID"' "$work/fresh-guest.sh"; then
+    die 'fresh install must not reuse the upgrade path'
+fi
+grep -Fq 'EXPECTED_DEFAULT_OPTIONS=' "$work/fresh-guest.sh" ||
+    die 'fresh install does not check the exact default options'
+grep -Fq '"enable_cameras":false' "$work/fresh-guest.sh" ||
+    die 'fresh default options do not require enable_cameras=false'
+grep -Fq '"debug":false' "$work/fresh-guest.sh" ||
+    die 'fresh default options do not require debug=false'
+grep -Fq '.data.options.debug == false and .data.options.enable_cameras == false' "$work/fresh-guest.sh" ||
+    die 'fresh install does not assert default debug and camera options'
+grep -Fq 'fresh install defaults contain removed options' "$work/fresh-guest.sh" ||
+    die 'fresh install does not check for removed options'
+grep -Fq 'chmod 644' "$work/fresh-guest.sh" ||
+    die 'fresh install does not seed a permissive state file to verify normalization'
+grep -Fq "assert_eq \"\$(stat -c '%a' \"\$APP_DATA/ring-state.json\")\" 600 'fresh ring-state.json mode'" "$work/fresh-guest.sh" ||
+    die 'fresh install does not verify ring-state.json mode 0600'
+grep -Fq 'assert_fork "$CANDIDATE_FORK" fresh' "$work/fresh-guest.sh" ||
+    die 'fresh install does not assert the candidate fork marker'
+grep -Fq 'wait_ready' "$work/fresh-guest.sh" ||
+    die 'fresh install does not verify ingress readiness'
+pass 'fresh installation path'
 
 line_of() {
     grep -n -Fx "$1" "$work/guest.sh" | head -1 | cut -d: -f1
@@ -226,6 +373,12 @@ grep -Fq "github.repository == 'micschr0/ring-mqtt-ha-app-test'" "$workflow" ||
     die 'workflow has no repository guard'
 grep -Fq 'github.event.repository.fork == false' "$workflow" ||
     die 'workflow has no fork guard'
+grep -Fq 'mode: [upgrade, fresh]' "$workflow" ||
+    die 'workflow does not run independent upgrade and fresh-install jobs'
+grep -Fq 'fail-fast: false' "$workflow" ||
+    die 'matrix jobs could cancel each other'
+grep -Fq 'ACCEPTANCE_MODE: ${{ matrix.mode }}' "$workflow" ||
+    die 'workflow does not select the matrix acceptance mode'
 if grep -Fq 'actions/checkout' "$workflow"; then die 'workflow checks out sources'; fi
 if grep -Fq 'secrets.' "$workflow"; then die 'workflow references secrets'; fi
 pass 'workflow guards'

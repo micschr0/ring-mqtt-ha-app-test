@@ -1,12 +1,12 @@
 # Migration from 2026.12.1 to 2026.12.8
 
-This guide covers the v6 transition for the Ring-MQTT Home Assistant app from `2026.12.1` (and supporting baseline `2026.12.7`) to `2026.12.8`, plus explicit migration from preview/local identities. Documentation baseline: app `2026.12.8`, source commit `0edb41b`, consolidation date `2026-12-21`. Real Ring, media, fresh-install and final candidate acceptance remain open; see [Release Evidence](RELEASE.md#v6-acceptance).
+This guide covers the v6 transition for the Ring-MQTT Home Assistant app from the authentic `2026.12.1` baseline (app commit `0979af33180daa0c650c70f7ad7c4861ee608920`, package tree `20047ef79389451b5b2486fe1b0531a1a335deea`, stage `experimental`) to the current `2026.12.8` consolidation candidate, plus explicit migration from preview/local identities. The supporting historical `2026.12.7` baseline remains documented only as historical evidence. Documentation date: `2026-12-21`; candidate source base: `integration/v6-main` commit `0c4585f` plus current T1/T7/T11 changes; this is not a final local `main` claim. The acceptance workflow for the current triggering HEAD has not been run, no KVM/QEMU/sudo or Supervisor guest run was possible locally, and no push/CI run is claimed; see [Release Evidence](RELEASE.md#evidence) and [Test Report](TEST-REPORT.md).
 
 ## Identity matrix
 
 | Entry point | Repository ID / full app ID | Relationship to `2026.12.8` |
 | --- | --- | --- |
-| `https://github.com/micschr0/ring-mqtt-ha-app-test` without suffix | `0d33c41d` / `0d33c41d_ring_mqtt_test` | Canonical supported identity. Updating in place from `2026.12.1` or `2026.12.7` under the same ID is the target path. |
+| `https://github.com/micschr0/ring-mqtt-ha-app-test` without suffix | `0d33c41d` / `0d33c41d_ring_mqtt_test` | Canonical supported identity. Updating in place from authentic `2026.12.1` under the same ID is the acceptance target path (and the historical `2026.12.7` path is supporting only). |
 | `https://github.com/micschr0/ring-mqtt-ha-app-test#amd64-preview` | `dfa6ce54` / `dfa6ce54_ring_mqtt_test` | Separate preview identity and separate data. Not a same-ID update; explicit migration required. |
 | Local app installed under slug `ring_mqtt_test` | `local_ring_mqtt_test` | Separate local identity and separate data. Not a same-ID update; explicit migration required. |
 | Any `#branch` suffix or trailing `.git`/slash variation | Different repository ID | Different app identity; not the supported upgrade path. |
@@ -16,26 +16,38 @@ A Supervisor backup restore returns data to the same full app ID only. It is not
 ## Pre-update checks
 
 1. Record the HA OS version, Supervisor version, Core version, architecture, current app version and full app ID. Do not record secrets in the notes.
-2. Confirm **AMD64** and stable **Supervisor `2026.12.0` or newer**. Older Supervisor versions and Legacy Ingress are retired; aarch64, armhf and armv7 are deliberately retired.
+2. Confirm **AMD64** and stable **Supervisor `2026.12.0` or newer**. Older Supervisor versions and Legacy Ingress are retired; aarch64, armhf and armv7 are deliberately retired. The authentic `2026.12.1` baseline manifest still lists those platforms and used old S6/Bashio overlay files, but Supervisor `2026.12.0` on AMD64 installs that baseline; the candidate is AMD64-only.
 3. Create an encrypted Supervisor backup of the app and, separately when needed, Home Assistant Core configuration. Store it outside the host and confirm you know the restore key, app full ID and backup slug. Protect `options.json`, `ring-state.json`, `/ssl` key material and backup files as secrets.
-4. Capture the structure (not values) of options, MQTT broker/port/TLS, topics, location filter, livestream setup, alarm usage, camera entities and referencing automations. Plan to compare entity IDs and options after the update.
+4. Capture the structure (not values) of options, MQTT broker/port/TLS, topics, location filter, livestream setup, alarm usage, camera entities and referencing automations. Plan to compare entity IDs and options after the update. Note the current baseline option types: on `2026.12.1`, `debug` is a **string** and the schema contains `branch`, `legacy_ingress_password` and `allow_insecure_mqtt`; `legacy_ingress_admin_ids` was already retired in that baseline schema and is absent there. On the candidate, `debug` is a boolean and those retired keys are not in the schema.
 5. Stop the old app before applying changes that alter MQTT credentials, alarm code, RTSP credentials or retained topics. Do not uninstall the canonical app when updating in place.
 6. Confirm the source-build prerequisites: Supervisor needs network access to the pinned fork archive, official base images, Alpine packages, npm and Go modules during build. The app manifest has no `image` field.
 
+## Authentic 2026.12.1 baseline upgrade semantics
+
+The acceptance workflow pins the authentic `2026.12.1` app by commit `0979af3` and package tree `20047ef` under the canonical URL/ID `0d33c41d_ring_mqtt_test` and exercises an in-place `ha apps update` without uninstall. The expected Supervisor `2026.12.0`/candidate behavior is:
+
+- **Removed options are ignored/filtered by Supervisor.** On update, Supervisor keeps the persisted user options and writes `/data/options.json` through the candidate schema before starting the app. `AppOptions` ignores unknown keys and returns only schema keys, so `branch`, `legacy_ingress_password`, `allow_insecure_mqtt` and any legacy `legacy_ingress_admin_ids` are absent from the app-visible `/data/options.json`. Supervisor's API metadata may retain stale persisted keys until the options are saved again; do not expect an identical whole-options digest across schema changes, and resave/review options after the update if the API still shows retired keys.
+- **Retained options are preserved.** Shared options (`mqtt_url`, `mqtt_options`, `enable_cameras`, `enable_modes`, `enable_panic`, `livestream_user`, `livestream_pass`, `disarm_code`, `location_ids`) keep their configured values. The old string `debug: "false"` is coerced by the candidate boolean schema to `false` in `/data/options.json`; other non-boolean legacy debug values can fail candidate validation, so set `debug` to `false`/`true` or remove the old value before updating.
+- **Private state is preserved.** `/data/ring-state.json` keeps its content digest and mode `0600` across the update, and `/data` directory mode is retained. `/data/options.json` may legitimately change because of schema filtering/coercion; the workflow compares the private state file separately and records options-file and overall `/data` differences.
+- **RTSP default changes.** `2026.12.1` generated a default app RTSP password. The candidate leaves `ringstream` on container loopback when `livestream_user`/`livestream_pass` are empty or incomplete; network RTSP requires an explicit credential pair, and since `2026.12.7` `stream_Source` is credential-free. Update RTSP consumers as described below.
+- **Same-ID canonical path.** Update the canonical `0d33c41d_ring_mqtt_test` installation in place under `https://github.com/micschr0/ring-mqtt-ha-app-test` without suffix. The candidate store trigger is dynamically bound to the triggering HEAD commit and `ring-mqtt` tree via the public GitHub Git Data API; the baseline is pinned separately to `0979af3`/`20047ef`. The historical `2026.12.7` baseline (commit `1690cce`, tree `79e1208`, fork `f37a6b0`) is supporting evidence only and is not the current acceptance baseline.
+- **Explicit migration for preview/local IDs.** `#amd64-preview` (`dfa6ce54_ring_mqtt_test`) and local (`local_ring_mqtt_test`) installations are separate app identities with separate data. They cannot be updated into `0d33c41d_ring_mqtt_test`; install the canonical app deliberately, set options, sign in again if needed and update broker/camera/automation consumers. Do not copy refresh tokens or restore another identity's backup into the canonical ID.
+- **Fresh installation coverage.** The acceptance workflow includes a separate `fresh` matrix job on its own disposable clean HAOS guest, independent of the upgrade guest. It verifies store offer `2026.12.8` stable under the canonical URL/ID, fresh install with exact default options (`enable_cameras: false`, `debug: false`, no removed keys), retention of defaults with only the synthetic test broker URL changed, `ring-state.json` normalization to mode `0600`, start/admin-ingress readiness and the candidate fork marker. It refuses a pre-existing install or app data directory and does not uninstall a baseline in a dirty path. This path is prepared but not yet run (see gaps below).
+
 ## Option and policy changes
 
-Review and save the options explicitly. New defaults do not rewrite stored values automatically, and retired keys must be removed.
+Review and save the options explicitly. New defaults do not rewrite stored values automatically; retired keys are removed from the schema. On update from `2026.12.1`, Supervisor filters removed keys when it writes `/data/options.json`; review saved options in the UI or API afterwards and remove stale keys if shown.
 
 | Option / policy | Change in v6 | Action |
 | --- | --- | --- |
-| `branch` | Retired. There is no `dev` payload or branch selection; the app always runs the pinned v6 fork with system FFmpeg. | Remove the key. |
-| `legacy_ingress_password` | Retired with Legacy Ingress. | Remove the key. |
-| `legacy_ingress_admin_ids` | Retired; Supervisor-supplied admin identity and `system-admin` group are authoritative. | Remove the key. |
-| `allow_insecure_mqtt` | Retired. External plaintext brokers and disabled TLS verification are no longer accepted. | Remove the key; configure TLS for external brokers. |
-| `debug` | Boolean, default `false`. Invalid non-boolean values block startup. Enables only the fixed safe status-message allowlist. | Keep off unless diagnosing; use [Operations](OPERATIONS.md#logging-and-debug). |
+| `branch` | Retired. There is no `dev` payload or branch selection; the app always runs the pinned v6 fork with system FFmpeg. Present in the authentic `2026.12.1` schema; ignored/filtered by the candidate. | Remove the key. |
+| `legacy_ingress_password` | Retired with Legacy Ingress. Present in `2026.12.1`; ignored/filtered by the candidate. | Remove the key. |
+| `legacy_ingress_admin_ids` | Retired; Supervisor-supplied admin identity and `system-admin` group are authoritative. Already absent from the `2026.12.1` baseline schema (documented as no longer evaluated) and absent from the candidate. | Remove any leftover key from older installations. |
+| `allow_insecure_mqtt` | Retired. External plaintext brokers and disabled TLS verification are no longer accepted. Present in `2026.12.1`; ignored/filtered by the candidate. | Remove the key; configure TLS for external brokers. |
+| `debug` | Boolean on the candidate, default `false`. On `2026.12.1` this option is a string; old `"false"` coerces to boolean `false`, while invalid/non-boolean values can block startup. Enables only the fixed safe status-message allowlist. | Set/keep `false` unless diagnosing; use [Operations](OPERATIONS.md#logging-and-debug). |
 | `mqtt_url` | Plaintext only to Supervisor service `core-mosquitto:1883`; external brokers require `mqtts://` with explicit credentials. `auto_hostname` is obsolete. | Replace legacy `auto_hostname` with `core-mosquitto:1883` for local Mosquitto or an explicit `mqtts://` broker. Percent-encode credentials. |
 | `mqtt_options` | TLS file options (`ca`, `cert`, `key`, `pfx`) allowed with `mqtts://` only; transport-changing options, SOCKS/Unix/WebSocket proxies and disabled certificate verification rejected. | Keep empty unless needed; move TLS files under `/ssl` read-only mount and keep verification enabled. |
-| `enable_cameras` | Manifest default `false`; enables cameras/chimes/intercoms, polling, snapshots, media and `ringstream`. | Set intentionally; real login may still subscribe to Ring events. |
+| `enable_cameras` | Manifest default `false`; enables cameras/chimes/intercoms, polling, snapshots, media and `ringstream`. On fresh installs the default is `false`; retained configured value is preserved on update. | Set intentionally; real login may still subscribe to Ring events. |
 | `enable_modes`, `enable_panic` | Both default `false`; enable modes panel and panic switches. | Keep off during initial tests to avoid unintended commands. |
 | `livestream_user` / `livestream_pass` | Old automatic default password retired. Empty/incomplete pair keeps `ringstream` on loopback only; network RTSP requires both explicit values. | Remove old generated credential assumptions; set an explicit pair if network RTSP is needed. |
 | `disarm_code` | Literal code no longer written into v6 alarm discovery; validated inside non-retained command handling. | Review alarm migration below; if a previous build retained the code, rotate it. |
@@ -79,7 +91,7 @@ With `disarm_code` configured, Home Assistant prompts for the code and sends a n
 - **Before update:** take an encrypted Supervisor backup of the app (options, `/data`, image export) and separately of Home Assistant configuration if needed. Confirm the backup belongs to the canonical full app ID and record the restore key location. Protect snapshots, MQTT credentials, `/ssl` key material and any exported files.
 - **Same-ID update:** keep the canonical repository URL, use Supervisor update/install for `0d33c41d_ring_mqtt_test`, and do not uninstall the app. A partial app restore restores the app's options and `/data` under the same ID; a full Home Assistant backup includes Core configuration and can revert Core-side entity customizations.
 - **Explicit identity migration:** to move from `dfa6ce54_ring_mqtt_test` or `local_ring_mqtt_test` to the canonical identity, install the canonical app, set options deliberately, sign in again through the canonical ingress if needed, and update broker/camera/automation consumers. Do not copy refresh tokens or restore the old identity's backup into the new ID. Keep the old app stopped until the migration is verified, then remove it only after retaining any needed encrypted backup.
-- **Restore:** restore through Supervisor only to the same full app ID. A restored refresh token may be expired, rotated or revoked; if Ring rejects it, reauthenticate through ingress. Restored older options can include retired keys or an old alarm code; resolve them before re-enabling automations. Verify options, version, state file mode and entity IDs after restore.
+- **Restore:** restore through Supervisor only to the same full app ID. A partial restore of a `2026.12.1` backup restores the `2026.12.1` app package, its old-schema options (including string `debug` and retired keys) and its `/data`; re-update/clean options if you want the candidate again. A restored refresh token may be expired, rotated or revoked; if Ring rejects it, reauthenticate through ingress. Restored older options can include retired keys or an old alarm code; resolve them before re-enabling automations. Verify options, version, state file mode and entity IDs after restore.
 - **Rollback:** stop the app, restore the pre-update backup/version under the same ID, and follow the alarm/command cleanup rules above if rolling back to a version that retains the code or processes retained commands. Check `/data/ring-state.json` mode `0600`, options, MQTT and RTSP consumers. Rolling back cannot undo actions already sent to Ring devices or the cloud.
 
 ## Rotation
@@ -98,17 +110,19 @@ Run synthetic checks first and keep real-device checks on an isolated test insta
 **Synthetic/local checks (no real Ring account required):**
 
 - [ ] `python3 test/check-docs.py` passes relative links, anchors and banned-term checks.
-- [ ] `mise x aqua:gitleaks/gitleaks@8.30.1 -- gitleaks dir --no-banner --redact .` reports no leaks.
+- [ ] `mise x aqua:gitleaks/gitleaks@8.30.1 -- gitleaks dir --no-banner --redact .` reports no leaks; ignored local agent paths are allowlisted by path only and tracked files remain scanned.
 - [ ] `actionlint`, `hadolint ring-mqtt/Dockerfile`, `shellcheck test/*.sh` pass.
 - [ ] Supervisor `2026.12.0` schema validation passes for `ring-mqtt/config.yaml` and `repository.yaml`.
-- [ ] `test/verify-pins.py`, `test/fork-fixture.sh`, `test/supervisor-app-acceptance.sh`, `test/supervisor-lab-readiness.sh` and `test/fork-tests.sh` pass; note skipped browser test when `CHROME_BIN` is unset.
+- [ ] `test/verify-pins.py`, `test/fork-fixture.sh`, `test/supervisor-app-acceptance.sh`, `test/supervisor-lab-readiness.sh`, `test/test_check_image_size.py`, `test/test_verify_oci.py` and `test/fork-tests.sh` pass; note skipped browser test when `CHROME_BIN` is unset.
 - [ ] Synthetic options show `debug` rejected if non-boolean, external plaintext rejected, `mqtts://` with automatic credentials rejected, missing/invalid Supervisor rejected, and safe debug log allowlist only.
 
-**Supervisor guest / device acceptance (open, requires real hardware for Ring/media):**
+**Supervisor guest / device acceptance (open, requires a pushed workflow run and real hardware for Ring/media):**
 
-- [ ] Fresh or updated app shows `0d33c41d_ring_mqtt_test`, version `2026.12.8`, `stage: stable`; repository URL has no suffix.
-- [ ] App starts manually; log shows launcher validation line; authenticated ingress loads the Ring login page; unauthenticated ingress returns `403`.
-- [ ] Options preserved across update where applicable; retired options removed; MQTT broker is the same as Home Assistant integration; broker shows the app connection.
+- [ ] Push `verify/supervisor-app` in `micschr0/ring-mqtt-ha-app-test` to run the matrix (`Supervisor upgrade acceptance` from `2026.12.1` commit `0979af3`/tree `20047ef` to the dynamically bound triggering `2026.12.8` HEAD, and `Supervisor fresh acceptance` on a clean guest); record run URL, candidate SHA/tree and results.
+- [ ] Fresh or updated app shows `0d33c41d_ring_mqtt_test`, version `2026.12.8`, `stage: stable`; repository URL has no suffix. Fresh install shows exact defaults `enable_cameras: false`, `debug: false`, no removed keys and `ring-state.json` mode `0600`.
+- [ ] App starts manually; log shows launcher validation line; authenticated ingress loads the Ring login page; unauthenticated ingress returns `403`; app-side headers (`Cache-Control: no-store`, `nosniff`, `no-referrer`, `SAMEORIGIN`, `Permissions-Policy`, no `X-Powered-By`) are present.
+- [ ] Update from authentic `2026.12.1` keeps shared options and private state (`ring-state.json` digest/mode `0600`), filters retired options from `/data/options.json`, and leaves one running container; backup restore returns the old `2026.12.1` options/version/data.
+- [ ] MQTT broker is the same as Home Assistant integration; broker shows the app connection.
 - [ ] Ring login and 2FA succeed only through admin ingress; token persists across a normal restart; saved state file stays mode `0600`.
 - [ ] Synthetic or test MQTT discovery creates the expected entities without duplicates; motion/ding state changes reflect in Home Assistant.
 - [ ] Camera info `stream_Source` is credential-free; Generic Camera live `_live` and recorded `_event` sources work with separate credentials and audio; verify on trusted network.
@@ -118,7 +132,8 @@ Run synthetic checks first and keep real-device checks on an isolated test insta
 
 ## Open verification gaps
 
-- Fresh installation of final `2026.12.8` candidate and current final local-main state: to be recorded by T1/T7/T11/final candidate work; historical `2026.12.7`→`2026.12.8` run in [Release Evidence](RELEASE.md#evidence) is supporting evidence only.
-- Real Ring login/2FA, devices, events, live/recorded audio/video, snapshots and Supervisor MQTT service discovery: open.
-- Final Docker build, Supervisor guest run, Core full backup/restore acceptance and any publication authorization: open as stated in [Release Evidence](RELEASE.md#v6-acceptance).
-- Browser test without `CHROME_BIN`, fork audit follow-ups (headers/`X-Powered-By`, Origin/preflight tests, timer cleanup test, development dependency findings) and effective AppArmor/Protection Mode/UID/capability measurements: see [Fork Audit](FORK-AUDIT.md), [Security Assessment](SECURITY-ASSESSMENT.md) and [Test Report](TEST-REPORT.md).
+- **Current candidate acceptance:** no current-HEAD `verify/supervisor-app` guest run (upgrade matrix or fresh matrix) and no current-HEAD `verify-amd64` image build/size measurement has been performed. Locally there is no KVM/QEMU/sudo and no Docker `RUN`/container start capability; no push or GitHub Actions run was made for this documentation candidate. The exact needed workflow run is recorded in [Release Evidence](RELEASE.md#evidence).
+- **Historical evidence:** the `2026.12.7`→`2026.12.8` run in [Release Evidence](RELEASE.md#evidence) remains supporting evidence only, bound to its original commits; it does not prove the authentic `2026.12.1` baseline upgrade or fresh `2026.12.8` install.
+- **Ring and media:** real Ring login/2FA, devices, events, live/recorded audio/video, snapshots and Supervisor MQTT service discovery are open.
+- **License and attribution:** parallel license workstream changes are not verified in this candidate.
+- **Browser and fork follow-ups:** browser test without `CHROME_BIN`, fork-side HTTP parity/CSP and Origin/preflight tests, timer cleanup test, development dependency findings and effective AppArmor/Protection Mode/UID/capability measurements: see [Fork Audit](FORK-AUDIT.md), [Security Parity](SECURITY-PARITY.md), [Security Assessment](SECURITY-ASSESSMENT.md) and [Test Report](TEST-REPORT.md).
