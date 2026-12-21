@@ -335,11 +335,15 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
     require(go is not None, "Dockerfile Go bind-mount pin missing")
     apk_pins = {
         match.group(1): match.group(2)
-        for match in re.finditer(r"\b(ffmpeg|ffmpeg-libs|git)=([0-9][A-Za-z0-9._-]*)", dockerfile)
+        for match in re.finditer(
+            r"\b(aom-doc|ffmpeg|ffmpeg-libs|git|rav1e-doc)=([0-9][A-Za-z0-9._-]*)",
+            dockerfile,
+        )
     }
     require(
-        set(apk_pins) == {"ffmpeg", "ffmpeg-libs", "git"},
-        f"Dockerfile must pin ffmpeg, ffmpeg-libs and git: {apk_pins}",
+        set(apk_pins) == {"aom-doc", "ffmpeg", "ffmpeg-libs", "git", "rav1e-doc"},
+        "Dockerfile must pin aom-doc, ffmpeg, ffmpeg-libs, git and rav1e-doc: "
+        f"{apk_pins}",
     )
 
     buildkit = re.search(

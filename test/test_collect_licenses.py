@@ -90,6 +90,34 @@ A:x86_64
 L:GPL-2.0-or-later AND LGPL-2.1-or-later
 o:ffmpeg
 U:https://ffmpeg.org/
+
+P:aom-doc
+V:3.15.3-r0
+A:noarch
+L:BSD-2-Clause AND custom
+o:aom
+U:https://aomedia.org/
+
+P:aom-libs
+V:3.15.3-r0
+A:x86_64
+L:BSD-2-Clause AND custom
+o:aom
+U:https://aomedia.org/
+
+P:rav1e-doc
+V:0.8.1-r0
+A:noarch
+L:BSD-2-Clause custom
+o:rav1e
+U:https://github.com/xiph/rav1e
+
+P:rav1e-libs
+V:0.8.1-r0
+A:x86_64
+L:BSD-2-Clause custom
+o:rav1e
+U:https://github.com/xiph/rav1e
 """
 
 FORK_LICENSE = """MIT License
@@ -127,6 +155,56 @@ REPO_APACHE_LICENSE = """                                 Apache License
 Synthetic repository Apache-2.0 notice for license evidence tests.
 """
 
+RAV1E_LICENSE = """BSD 2-Clause License
+
+Copyright (c) 2017-2023, the rav1e contributors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"""
+
+AOM_DOC_LICENSE = """Copyright (c) 2016, Alliance for Open Media. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES.
+"""
+
+AOM_DOC_PATENTS = """Alliance for Open Media Patent License 1.0
+
+1. License Terms.
+
+1.1. Patent License. Synthetic AOM patent license notice for collector tests.
+"""
+
+RAV1E_DOC_PATENTS = """Alliance for Open Media Patent License 1.0
+
+1. License Terms.
+
+1.1. Patent License. Synthetic rav1e patent license notice for collector tests.
+"""
+
 GO_MODULES = {
     "github.com/google/uuid": "v1.6.0",
     "github.com/gorilla/websocket": "v1.5.3",
@@ -155,6 +233,7 @@ def write_json(root: Path, relative: str, value: object) -> Path:
 def build_repo(root: Path) -> None:
     write_file(root, "LICENSE", REPO_LICENSE)
     write_file(root, "LICENSES/Apache-2.0.txt", REPO_APACHE_LICENSE)
+    write_file(root, "LICENSES/rav1e-BSD-2-Clause.txt", RAV1E_LICENSE)
 
 
 def build_rootfs(root: Path) -> None:
@@ -163,6 +242,9 @@ def build_rootfs(root: Path) -> None:
     write_file(root, "usr/local/LICENSE", "Node.js synthetic license notice\n")
     write_file(root, "usr/local/lib/node_modules/npm/LICENSE", "npm synthetic license\n")
     write_file(root, "usr/share/doc/ffmpeg/copyright", "FFmpeg synthetic notice\n")
+    write_file(root, "usr/share/doc/aom/LICENSE", AOM_DOC_LICENSE)
+    write_file(root, "usr/share/doc/aom/PATENTS", AOM_DOC_PATENTS)
+    write_file(root, "usr/share/doc/rav1e/PATENTS", RAV1E_DOC_PATENTS)
     write_file(
         root,
         "usr/share/licenses/ringstream/toolchain/LICENSE",
@@ -440,11 +522,19 @@ class CollectLicensesTest(unittest.TestCase):
         repository = components["repository-notices"]
         self.assertEqual(
             repository["details"]["license_files"],
-            ["/LICENSE", "/LICENSES/Apache-2.0.txt"],
+            [
+                "/LICENSE",
+                "/LICENSES/Apache-2.0.txt",
+                "/LICENSES/rav1e-BSD-2-Clause.txt",
+            ],
         )
         self.assertEqual(
             repository["details"]["archive_files"],
-            ["repository/LICENSE", "repository/LICENSES/Apache-2.0.txt"],
+            [
+                "repository/LICENSE",
+                "repository/LICENSES/Apache-2.0.txt",
+                "repository/LICENSES/rav1e-BSD-2-Clause.txt",
+            ],
         )
         self.assertEqual(
             repository["details"]["required_upstream_copyright"],
@@ -454,9 +544,95 @@ class CollectLicensesTest(unittest.TestCase):
             repository["details"]["required_own_copyright"],
             "Copyright (c) 2026 micschr0 contributors",
         )
+        rav1e_notice = repository["details"]["rav1e_notice"]
+        self.assertTrue(rav1e_notice["content_valid"])
+        self.assertEqual(rav1e_notice["version"], "0.8.1")
+        self.assertEqual(
+            rav1e_notice["spdx"],
+            "BSD-2-Clause",
+        )
+        self.assertEqual(
+            rav1e_notice["attribution"],
+            "Copyright (c) 2017-2023, the rav1e contributors",
+        )
+        self.assertEqual(
+            rav1e_notice["source_url"],
+            "https://raw.githubusercontent.com/xiph/rav1e/v0.8.1/LICENSE",
+        )
+        self.assertEqual(
+            rav1e_notice["sha256"],
+            "2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a",
+        )
         self.assertEqual(manifest["repository"], repository["details"])
-        self.assertEqual(manifest["summary"]["alpine_packages"], 9)
+        self.assertEqual(manifest["summary"]["alpine_packages"], 13)
         self.assertEqual(manifest["alpine"]["release"], "3.25.0")
+        alpine_packages = {
+            package["name"]: package for package in manifest["alpine"]["packages"]
+        }
+        for name, expression, profile, required_files in (
+            (
+                "aom-libs",
+                "BSD-2-Clause AND custom",
+                "aom",
+                [
+                    "/usr/share/doc/aom/LICENSE",
+                    "/usr/share/doc/aom/PATENTS",
+                ],
+            ),
+            (
+                "aom-doc",
+                "BSD-2-Clause AND custom",
+                "aom",
+                [
+                    "/usr/share/doc/aom/LICENSE",
+                    "/usr/share/doc/aom/PATENTS",
+                ],
+            ),
+            (
+                "rav1e-libs",
+                "BSD-2-Clause custom",
+                "rav1e",
+                [
+                    "/usr/share/doc/rav1e/PATENTS",
+                    "/LICENSES/rav1e-BSD-2-Clause.txt",
+                ],
+            ),
+            (
+                "rav1e-doc",
+                "BSD-2-Clause custom",
+                "rav1e",
+                [
+                    "/usr/share/doc/rav1e/PATENTS",
+                    "/LICENSES/rav1e-BSD-2-Clause.txt",
+                ],
+            ),
+        ):
+            package = alpine_packages[name]
+            self.assertTrue(package["license_valid"], name)
+            self.assertEqual(package["license_expression"], expression, name)
+            self.assertEqual(package["license_files"], required_files, name)
+            self.assertEqual(
+                package["custom_license_evidence"]["profile"], profile, name
+            )
+            self.assertTrue(package["custom_license_evidence"]["valid"], name)
+        alpine_component = components["alpine-packages"]
+        self.assertEqual(
+            set(alpine_component["details"]["custom_license_evidence"]),
+            {"aom", "rav1e"},
+        )
+        for profile in alpine_component["details"]["custom_license_evidence"].values():
+            self.assertTrue(profile["valid"])
+            self.assertTrue(profile["license_files"])
+            self.assertTrue(profile["source_references"])
+        self.assertTrue(
+            {
+                "/usr/share/doc/aom/LICENSE",
+                "/usr/share/doc/aom/PATENTS",
+                "/usr/share/doc/rav1e/PATENTS",
+                "/LICENSES/rav1e-BSD-2-Clause.txt",
+            }
+            <= set(alpine_component["license_files"])
+        )
         self.assertEqual(manifest["npm"]["package_count"], 4)
         self.assertEqual(manifest["go"]["module_count"], 7)
         npm_names = {package["name"] for package in manifest["npm"]["packages"]}
@@ -506,6 +682,9 @@ class CollectLicensesTest(unittest.TestCase):
             "/usr/share/licenses/ringstream/toolchain/PATENTS",
             "/usr/share/licenses/ringstream/github.com/gorilla/websocket@v1.5.3/LICENSE",
             "/usr/share/doc/ffmpeg/copyright",
+            "/usr/share/doc/aom/LICENSE",
+            "/usr/share/doc/aom/PATENTS",
+            "/usr/share/doc/rav1e/PATENTS",
             "/usr/local/LICENSE",
         ):
             self.assertIn(expected, collected_paths)
@@ -530,9 +709,13 @@ class CollectLicensesTest(unittest.TestCase):
                     "metadata/fork-pins.txt",
                     "rootfs/opt/ring-mqtt/LICENSE",
                     "rootfs/usr/share/licenses/ringstream/toolchain/LICENSE",
+                    "rootfs/usr/share/doc/aom/LICENSE",
+                    "rootfs/usr/share/doc/aom/PATENTS",
+                    "rootfs/usr/share/doc/rav1e/PATENTS",
                     "rootfs/usr/local/LICENSE",
                     "repository/LICENSE",
                     "repository/LICENSES/Apache-2.0.txt",
+                    "repository/LICENSES/rav1e-BSD-2-Clause.txt",
                 }.issubset(names)
             )
             archived_manifest = archive.extractfile("license-manifest.json").read()
@@ -547,9 +730,36 @@ class CollectLicensesTest(unittest.TestCase):
                 archive.extractfile("repository/LICENSES/Apache-2.0.txt").read(),
                 (self.repo / "LICENSES/Apache-2.0.txt").read_bytes(),
             )
+            self.assertEqual(
+                archive.extractfile("repository/LICENSES/rav1e-BSD-2-Clause.txt").read(),
+                (self.repo / "LICENSES/rav1e-BSD-2-Clause.txt").read_bytes(),
+            )
+            self.assertEqual(
+                archive.extractfile("rootfs/usr/share/doc/aom/LICENSE").read(),
+                AOM_DOC_LICENSE.encode("utf-8"),
+            )
+            self.assertEqual(
+                archive.extractfile("rootfs/usr/share/doc/aom/PATENTS").read(),
+                AOM_DOC_PATENTS.encode("utf-8"),
+            )
+            self.assertEqual(
+                archive.extractfile("rootfs/usr/share/doc/rav1e/PATENTS").read(),
+                RAV1E_DOC_PATENTS.encode("utf-8"),
+            )
             notice = archive.extractfile("NOTICE.txt").read().decode("utf-8")
             self.assertIn("busybox 1.38.0-r9", notice)
             self.assertIn("demo-dep@1.0.0", notice)
+            self.assertIn("Alpine custom-license evidence:", notice)
+            self.assertIn(
+                "LICENSES/rav1e-BSD-2-Clause.txt", notice
+            )
+            self.assertIn(
+                "Copyright (c) 2017-2023, the rav1e contributors", notice
+            )
+            self.assertIn(
+                "https://raw.githubusercontent.com/xiph/rav1e/v0.8.1/LICENSE",
+                notice,
+            )
             offers = archive.extractfile("SOURCE-OFFERS.md").read().decode("utf-8")
             self.assertIn("https://ffmpeg.org/", offers)
             self.assertIn("https://proxy.golang.org/github.com/gorilla/websocket/@v/v1.5.3.zip", offers)
@@ -626,6 +836,15 @@ class CollectLicensesTest(unittest.TestCase):
                 root
                 / "usr/share/licenses/ringstream/github.com/gorilla/websocket@v1.5.3"
             ),
+            "missing-aom-license": lambda root: (
+                root / "usr/share/doc/aom/LICENSE"
+            ).unlink(),
+            "missing-aom-patents": lambda root: (
+                root / "usr/share/doc/aom/PATENTS"
+            ).unlink(),
+            "missing-rav1e-patents": lambda root: (
+                root / "usr/share/doc/rav1e/PATENTS"
+            ).unlink(),
         }
 
         def missing_npm_license(root: Path) -> None:
@@ -731,6 +950,26 @@ class CollectLicensesTest(unittest.TestCase):
                     "MIT License\n", encoding="utf-8"
                 ),
             ),
+            (
+                "missing-rav1e-repository-notice",
+                "missing_custom_license_file",
+                lambda repo: (
+                    repo / "LICENSES/rav1e-BSD-2-Clause.txt"
+                ).unlink(),
+            ),
+            (
+                "changed-rav1e-repository-notice",
+                "mismatched_custom_license_file",
+                lambda repo: (
+                    repo / "LICENSES/rav1e-BSD-2-Clause.txt"
+                ).write_text(
+                    RAV1E_LICENSE.replace(
+                        "Copyright (c) 2017-2023, the rav1e contributors",
+                        "Copyright (c) 2017-2023, other contributors",
+                    ),
+                    encoding="utf-8",
+                ),
+            ),
         )
         for name, expected_code, mutate in cases:
             with self.subTest(case=name):
@@ -827,6 +1066,168 @@ class CollectLicensesTest(unittest.TestCase):
         code2, _stdout2, stderr2 = run_collect(root2, output2)
         self.assertEqual(code2, 1)
         self.assertIn("invalid_license_text", stderr2)
+
+    def test_custom_alpine_licenses_require_matching_evidence(self) -> None:
+        def replace_file(root: Path, relative: str, text: str) -> None:
+            (root / relative).write_text(text, encoding="utf-8")
+
+        cases = (
+            (
+                "missing-aom-license",
+                "alpine-packages",
+                "missing_custom_license_file",
+                lambda root: (root / "usr/share/doc/aom/LICENSE").unlink(),
+                {"aom-libs", "aom-doc"},
+            ),
+            (
+                "mismatched-aom-license",
+                "alpine-packages",
+                "mismatched_custom_license_file",
+                lambda root: replace_file(
+                    root, "usr/share/doc/aom/LICENSE", "MIT License\n"
+                ),
+                {"aom-libs", "aom-doc"},
+            ),
+            (
+                "missing-aom-patents",
+                "alpine-packages",
+                "missing_custom_license_file",
+                lambda root: (root / "usr/share/doc/aom/PATENTS").unlink(),
+                {"aom-libs", "aom-doc"},
+            ),
+            (
+                "mismatched-aom-patents",
+                "alpine-packages",
+                "mismatched_custom_license_file",
+                lambda root: replace_file(
+                    root, "usr/share/doc/aom/PATENTS", AOM_DOC_LICENSE
+                ),
+                {"aom-libs", "aom-doc"},
+            ),
+            (
+                "missing-rav1e-patents",
+                "alpine-packages",
+                "missing_custom_license_file",
+                lambda root: (root / "usr/share/doc/rav1e/PATENTS").unlink(),
+                {"rav1e-libs", "rav1e-doc"},
+            ),
+            (
+                "mismatched-rav1e-patents",
+                "alpine-packages",
+                "mismatched_custom_license_file",
+                lambda root: replace_file(
+                    root, "usr/share/doc/rav1e/PATENTS", "not a patent license\n"
+                ),
+                {"rav1e-libs", "rav1e-doc"},
+            ),
+        )
+        for name, component, code, mutate, affected in cases:
+            with self.subTest(case=name):
+                root, output = self.fresh_case(name)
+                mutate(root)
+                exit_code, stdout, stderr = run_collect(root, output)
+                self.assertEqual(exit_code, 1, f"{name} unexpectedly passed: {stdout}")
+                self.assertIn("FAIL: license/notice distribution blocked", stderr)
+                manifest = self.load_manifest(output)
+                self.assertFalse(manifest["distribution_ready"], name)
+                self.assertEqual(manifest["status"], "blocked", name)
+                self.assertTrue(
+                    any(
+                        issue["component"] == component
+                        and issue["code"] == code
+                        for issue in manifest["blocking_issues"]
+                    ),
+                    f"{name}: expected {component}/{code} in {manifest['blocking_issues']}",
+                )
+                self.assertTrue(
+                    any(
+                        issue["component"] == "alpine-packages"
+                        and issue["code"] == "unverified_custom_license_evidence"
+                        for issue in manifest["blocking_issues"]
+                    ),
+                    f"{name}: expected unverified_custom_license_evidence in "
+                    f"{manifest['blocking_issues']}",
+                )
+                packages = {
+                    package["name"]: package
+                    for package in manifest["alpine"]["packages"]
+                }
+                for package_name in affected:
+                    self.assertFalse(packages[package_name]["license_valid"], package_name)
+                    self.assertFalse(
+                        packages[package_name]["custom_license_evidence"]["valid"],
+                        package_name,
+                    )
+
+    def test_rejects_unknown_custom_alpine_license_metadata(self) -> None:
+        def append_package(root: Path, name: str, expression: str) -> None:
+            db = root / "lib/apk/db/installed"
+            db.write_text(
+                db.read_text(encoding="utf-8")
+                + f"\nP:{name}\nV:1.0.0-r0\nA:x86_64\nL:{expression}\n"
+                + f"o:{name}\nU:https://example.org/{name}\n",
+                encoding="utf-8",
+            )
+
+        def change_aom_expression(root: Path, expression: str) -> None:
+            db = root / "lib/apk/db/installed"
+            paragraphs = db.read_text(encoding="utf-8").strip().split("\n\n")
+            updated = []
+            for paragraph in paragraphs:
+                if paragraph.startswith("P:aom-libs\n"):
+                    paragraph = "\n".join(
+                        f"L:{expression}" if line.startswith("L:") else line
+                        for line in paragraph.splitlines()
+                    )
+                updated.append(paragraph)
+            db.write_text("\n\n".join(updated) + "\n", encoding="utf-8")
+
+        cases = (
+            (
+                "unknown-package-custom",
+                lambda root: append_package(root, "mystery-custom", "custom"),
+                "mystery-custom",
+            ),
+            (
+                "unknown-package-custom-expression",
+                lambda root: append_package(
+                    root, "mystery-libs", "BSD-2-Clause AND custom"
+                ),
+                "mystery-libs",
+            ),
+            (
+                "known-package-wrong-expression",
+                lambda root: change_aom_expression(root, "BSD-2-Clause custom"),
+                "aom-libs",
+            ),
+        )
+        for name, mutate, package_name in cases:
+            with self.subTest(case=name):
+                root, output = self.fresh_case(name)
+                mutate(root)
+                code, stdout, stderr = run_collect(root, output)
+                self.assertEqual(code, 1, f"{name} unexpectedly passed: {stdout}")
+                self.assertIn("FAIL: license/notice distribution blocked", stderr)
+                manifest = self.load_manifest(output)
+                self.assertFalse(manifest["distribution_ready"], name)
+                issues = manifest["blocking_issues"]
+                matching = [
+                    issue
+                    for issue in issues
+                    if issue["component"] == "alpine-packages"
+                    and issue["code"] == "missing_alpine_license_metadata"
+                    and package_name in issue["message"]
+                ]
+                self.assertTrue(
+                    matching,
+                    f"{name}: expected missing_alpine_license_metadata for "
+                    f"{package_name} in {issues}",
+                )
+                packages = {
+                    package["name"]: package
+                    for package in manifest["alpine"]["packages"]
+                }
+                self.assertFalse(packages[package_name]["license_valid"], name)
 
     def test_rejects_unsupported_platform_and_bad_pin_arguments(self) -> None:
         output = self.base / "bad-platform-out"

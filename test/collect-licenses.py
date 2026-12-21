@@ -51,8 +51,98 @@ DEFAULT_GO_VERSION = "1.27.5"
 DEFAULT_NODE_VERSION = "24.23.0"
 REPOSITORY_LICENSE_PATH = "LICENSE"
 REPOSITORY_APACHE_PATH = "LICENSES/Apache-2.0.txt"
+REPOSITORY_RAV1E_LICENSE_PATH = "LICENSES/rav1e-BSD-2-Clause.txt"
+REPOSITORY_RAV1E_VERSION = "0.8.1"
+REPOSITORY_RAV1E_SOURCE_URL = (
+    "https://raw.githubusercontent.com/xiph/rav1e/v0.8.1/LICENSE"
+)
+REPOSITORY_RAV1E_PROJECT_URL = "https://github.com/xiph/rav1e/tree/v0.8.1"
+REPOSITORY_RAV1E_LICENSE_SHA256 = (
+    "2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a"
+)
+REPOSITORY_RAV1E_ATTRIBUTION = "Copyright (c) 2017-2023, the rav1e contributors"
 REPOSITORY_UPSTREAM_COPYRIGHT = "Copyright (c) 2022 tsightler"
 REPOSITORY_OWN_COPYRIGHT = "Copyright (c) 2026 micschr0 contributors"
+
+# Alpine's literal "custom" license token is accepted only for these exact
+# package/expression pairs, and only when every required accompanying license
+# file is present in the image or repository, has the expected content, and is
+# archived by this collector.
+ALPINE_CUSTOM_LICENSE_PROFILES: dict[str, dict[str, Any]] = {
+    "aom": {
+        "meaning": "Alliance for Open Media Patent License 1.0",
+        "license_components": [
+            "BSD-2-Clause",
+            "Alliance for Open Media Patent License 1.0",
+        ],
+        "rootfs_files": [
+            {
+                "path": "usr/share/doc/aom/LICENSE",
+                "description": "AOM BSD-2-Clause LICENSE with Alliance for Open Media copyright",
+                "markers": [
+                    "Copyright (c) 2016, Alliance for Open Media",
+                    "Redistribution and use in source and binary forms",
+                    "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS",
+                ],
+            },
+            {
+                "path": "usr/share/doc/aom/PATENTS",
+                "description": "Alliance for Open Media Patent License 1.0",
+                "markers": [
+                    "Alliance for Open Media Patent License 1.0",
+                    "1.1. Patent License.",
+                ],
+            },
+        ],
+        "repository_files": [],
+        "aports": [("main", "aom")],
+        "upstream_urls": ["https://aomedia.org/"],
+    },
+    "rav1e": {
+        "meaning": "Alliance for Open Media Patent License 1.0",
+        "license_components": [
+            "BSD-2-Clause",
+            "Alliance for Open Media Patent License 1.0",
+        ],
+        "rootfs_files": [
+            {
+                "path": "usr/share/doc/rav1e/PATENTS",
+                "description": "Alliance for Open Media Patent License 1.0",
+                "markers": [
+                    "Alliance for Open Media Patent License 1.0",
+                    "1.1. Patent License.",
+                ],
+            }
+        ],
+        "repository_files": [
+            {
+                "path": REPOSITORY_RAV1E_LICENSE_PATH,
+                "description": "Upstream rav1e v0.8.1 BSD-2-Clause LICENSE notice",
+                "expected_sha256": REPOSITORY_RAV1E_LICENSE_SHA256,
+                "markers": [
+                    "BSD 2-Clause License",
+                    REPOSITORY_RAV1E_ATTRIBUTION,
+                    "Redistribution and use in source and binary forms",
+                ],
+                "source_url": REPOSITORY_RAV1E_SOURCE_URL,
+                "project_url": REPOSITORY_RAV1E_PROJECT_URL,
+                "version": REPOSITORY_RAV1E_VERSION,
+                "attribution": REPOSITORY_RAV1E_ATTRIBUTION,
+            }
+        ],
+        "aports": [("community", "rav1e")],
+        "upstream_urls": [
+            REPOSITORY_RAV1E_PROJECT_URL,
+            REPOSITORY_RAV1E_SOURCE_URL,
+        ],
+    },
+}
+KNOWN_CUSTOM_ALPINE_PACKAGES: dict[str, dict[str, str]] = {
+    "aom-libs": {"expression": "BSD-2-Clause AND custom", "profile": "aom"},
+    "aom-doc": {"expression": "BSD-2-Clause AND custom", "profile": "aom"},
+    "rav1e-libs": {"expression": "BSD-2-Clause custom", "profile": "rav1e"},
+    "rav1e-doc": {"expression": "BSD-2-Clause custom", "profile": "rav1e"},
+}
 
 # shortcut: notice files larger than 8 MiB are rejected; raise or stream if upstream notices grow past this limit.
 MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024
@@ -427,6 +517,9 @@ class EvidenceCollector:
         self.collected: dict[str, dict[str, Any]] = {}
         self.collected_bytes: dict[str, bytes] = {}
         self.repository_bytes: dict[str, bytes] = {}
+        self.repository_records: dict[str, dict[str, Any]] = {}
+        self.custom_license_evidence: dict[str, dict[str, Any]] = {}
+        self.custom_license_records: dict[str, dict[str, dict[str, Any] | None]] = {}
         self.components: dict[str, dict[str, Any]] = {}
         self.alpine_packages: list[dict[str, Any]] = []
         self.alpine_by_name: dict[str, dict[str, Any]] = {}
@@ -500,6 +593,11 @@ class EvidenceCollector:
         self, relative: str, category: str
     ) -> dict[str, Any] | None:
         relative = normalize_root_relative(relative)
+        existing = self.repository_records.get(relative)
+        if existing is not None:
+            if category not in existing["categories"]:
+                existing["categories"].append(category)
+            return existing
         path = resolve_in_root(self.repo_root, relative)
         if path is None:
             return None
@@ -529,6 +627,7 @@ class EvidenceCollector:
             "categories": [category],
         }
         self.repository_bytes[archive_path] = data
+        self.repository_records[relative] = record
         return record
 
     def walk_files(self, relative_dir: str) -> list[str]:
@@ -560,6 +659,159 @@ class EvidenceCollector:
             f"{self.args.alpine_branch}-stable/{repo}/{origin}"
         )
 
+    def ensure_custom_license_evidence(self, profile_name: str) -> dict[str, Any]:
+        cached = self.custom_license_evidence.get(profile_name)
+        if cached is not None:
+            return cached
+        profile = ALPINE_CUSTOM_LICENSE_PROFILES[profile_name]
+        source_references = sorted(
+            {
+                *(
+                    self.alpine_aports_url(repo, origin)
+                    for repo, origin in profile["aports"]
+                ),
+                *profile["upstream_urls"],
+            }
+        )
+        files: list[dict[str, Any]] = []
+        records: dict[str, dict[str, Any] | None] = {}
+        valid = True
+
+        for spec in profile["rootfs_files"]:
+            relative = normalize_root_relative(spec["path"])
+            record = self.collect_file(relative, "alpine-custom-license")
+            records[relative] = record
+            entry: dict[str, Any] = {
+                "kind": "rootfs",
+                "path": "/" + relative,
+                "description": spec["description"],
+                "present": record is not None,
+                "content_valid": False,
+                "required_markers": list(spec["markers"]),
+            }
+            if record is None:
+                valid = False
+                self.issue(
+                    "alpine-packages",
+                    "missing_custom_license_file",
+                    f"Custom license evidence for {profile_name} requires /{relative} "
+                    f"({spec['description']}), but the file is missing",
+                )
+            else:
+                text = self.read_text(relative) or ""
+                missing_markers = [
+                    marker for marker in spec["markers"] if marker not in text
+                ]
+                entry.update(
+                    {
+                        "archive_path": record["archive_path"],
+                        "sha256": record["sha256"],
+                        "size": record["size"],
+                    }
+                )
+                if not record["text_nonempty"] or missing_markers:
+                    valid = False
+                    entry["missing_markers"] = missing_markers
+                    reasons = []
+                    if not record["text_nonempty"]:
+                        reasons.append("empty text")
+                    if missing_markers:
+                        reasons.append(f"missing markers: {missing_markers}")
+                    self.issue(
+                        "alpine-packages",
+                        "mismatched_custom_license_file",
+                        f"Custom license evidence /{relative} does not match "
+                        f"{spec['description']}: " + "; ".join(reasons),
+                    )
+                else:
+                    entry["content_valid"] = True
+            files.append(entry)
+
+        for spec in profile["repository_files"]:
+            relative = normalize_root_relative(spec["path"])
+            record = self.collect_repository_file(
+                relative, "repository-third-party-license"
+            )
+            records[relative] = record
+            entry = {
+                "kind": "repository",
+                "path": "/" + relative,
+                "description": spec["description"],
+                "present": record is not None,
+                "content_valid": False,
+                "required_markers": list(spec["markers"]),
+                "expected_sha256": spec.get("expected_sha256"),
+                "source_url": spec.get("source_url"),
+                "project_url": spec.get("project_url"),
+                "version": spec.get("version"),
+                "attribution": spec.get("attribution"),
+            }
+            if record is None:
+                valid = False
+                self.issue(
+                    "repository-notices",
+                    "missing_custom_license_file",
+                    f"Custom license evidence for {profile_name} requires repository "
+                    f"/{relative} ({spec['description']}), but the file is missing",
+                )
+            else:
+                text = self.repository_bytes[record["archive_path"]].decode(
+                    "utf-8", errors="replace"
+                )
+                missing_markers = [
+                    marker for marker in spec["markers"] if marker not in text
+                ]
+                expected = spec.get("expected_sha256")
+                sha256_match = expected is None or record["sha256"] == expected
+                entry.update(
+                    {
+                        "archive_path": record["archive_path"],
+                        "sha256": record["sha256"],
+                        "size": record["size"],
+                        "sha256_match": sha256_match,
+                    }
+                )
+                if (
+                    not record["text_nonempty"]
+                    or not sha256_match
+                    or missing_markers
+                ):
+                    valid = False
+                    entry["missing_markers"] = missing_markers
+                    reasons = []
+                    if not record["text_nonempty"]:
+                        reasons.append("empty text")
+                    if not sha256_match:
+                        reasons.append(
+                            f"SHA-256 {record['sha256']} does not match expected {expected}"
+                        )
+                    if missing_markers:
+                        reasons.append(f"missing markers: {missing_markers}")
+                    self.issue(
+                        "repository-notices",
+                        "mismatched_custom_license_file",
+                        f"Custom license evidence repository /{relative} does not match "
+                        f"{spec['description']}: " + "; ".join(reasons),
+                    )
+                else:
+                    entry["content_valid"] = True
+            files.append(entry)
+
+        result = {
+            "profile": profile_name,
+            "meaning": profile["meaning"],
+            "license_components": list(profile["license_components"]),
+            "valid": valid,
+            "license_files": [
+                entry["path"] for entry in files if entry["present"]
+            ],
+            "source_references": source_references,
+            "files": files,
+        }
+        self.custom_license_evidence[profile_name] = result
+        self.custom_license_records[profile_name] = records
+        return result
+
     def analyze_alpine(self) -> None:
         raw = read_bytes_in_root(self.root, "lib/apk/db/installed")
         if raw is None:
@@ -583,6 +835,24 @@ class EvidenceCollector:
             name = package["name"]
             license_raw = package["license_raw"]
             license_value = normalize_license(license_raw)
+            raw_normalized = (
+                " ".join(license_raw.split())
+                if isinstance(license_raw, str)
+                else None
+            )
+            known_custom = KNOWN_CUSTOM_ALPINE_PACKAGES.get(name)
+            custom_profile: str | None = None
+            custom_evidence: dict[str, Any] | None = None
+            if (
+                known_custom is not None
+                and raw_normalized == known_custom["expression"]
+            ):
+                custom_profile = known_custom["profile"]
+                custom_evidence = self.ensure_custom_license_evidence(custom_profile)
+                if custom_evidence["valid"]:
+                    license_value = raw_normalized
+                else:
+                    license_value = None
             upstream_url = package["upstream_url"]
             source_valid = valid_http_url(upstream_url)
             package["license_expression"] = license_value
@@ -602,7 +872,19 @@ class EvidenceCollector:
                     "malformed_apk_metadata",
                     "Alpine package record lacks P or V metadata",
                 )
-            if license_value is None:
+            if license_value is None and custom_profile is not None:
+                if custom_evidence is not None:
+                    for reference in custom_evidence["source_references"]:
+                        if reference not in package["source_references"]:
+                            package["source_references"].append(reference)
+                self.issue(
+                    "alpine-packages",
+                    "unverified_custom_license_evidence",
+                    f"Alpine package {name} license {license_raw!r} is recognized only "
+                    f"with complete {custom_profile} custom license evidence; required "
+                    "license files are missing or mismatched",
+                )
+            elif license_value is None:
                 self.issue(
                     "alpine-packages",
                     "missing_alpine_license_metadata",
@@ -614,11 +896,33 @@ class EvidenceCollector:
                     "missing_alpine_source_reference",
                     f"Alpine package {name or '<unknown>'} lacks a valid source URL: {upstream_url!r}",
                 )
-            package["license_metadata"] = {
-                "kind": "apk-installed-db",
-                "field": "L",
-                "value": license_raw,
-            }
+            if custom_profile is not None and custom_evidence is not None:
+                for reference in custom_evidence["source_references"]:
+                    if reference not in package["source_references"]:
+                        package["source_references"].append(reference)
+                package["license_metadata"] = {
+                    "kind": "apk-installed-db+custom-license-evidence",
+                    "field": "L",
+                    "value": license_raw,
+                    "evidence_profile": custom_profile,
+                    "license_files": custom_evidence["license_files"],
+                    "source_references": custom_evidence["source_references"],
+                }
+                package["license_files"] = custom_evidence["license_files"]
+                package["custom_license_evidence"] = {
+                    "profile": custom_profile,
+                    "meaning": custom_evidence["meaning"],
+                    "license_components": custom_evidence["license_components"],
+                    "valid": custom_evidence["valid"],
+                    "license_files": custom_evidence["license_files"],
+                    "source_references": custom_evidence["source_references"],
+                }
+            else:
+                package["license_metadata"] = {
+                    "kind": "apk-installed-db",
+                    "field": "L",
+                    "value": license_raw,
+                }
             package["source_reference"] = (
                 upstream_url.strip() if valid_http_url(upstream_url) else None
             )
@@ -626,11 +930,37 @@ class EvidenceCollector:
         self.alpine_packages = packages
         self.alpine_by_name = {package["name"]: package for package in packages}
         self.alpine_release_text = self.read_text("etc/alpine-release")
+        custom_profiles = {
+            profile_name: self.custom_license_evidence[profile_name]
+            for profile_name in sorted(
+                {
+                    package.get("custom_license_evidence", {}).get("profile")
+                    for package in packages
+                }
+                - {None}
+            )
+            if profile_name in self.custom_license_evidence
+        }
+        alpine_license_files = sorted(
+            {
+                path
+                for package in packages
+                for path in package.get("license_files", [])
+            }
+        )
+        alpine_source_references = sorted(
+            {
+                reference
+                for profile in custom_profiles.values()
+                for reference in profile["source_references"]
+            }
+        )
         self.components["alpine-packages"] = {
             "present": bool(packages),
             "details": {
                 "package_count": len(packages),
                 "installed_db": "/lib/apk/db/installed",
+                "custom_license_evidence": custom_profiles,
             },
             "license_metadata": [
                 {
@@ -641,6 +971,8 @@ class EvidenceCollector:
             ]
             if packages
             else [],
+            "license_files": alpine_license_files,
+            "source_references": alpine_source_references,
         }
 
         if self.alpine_release_text is None:
@@ -1374,12 +1706,49 @@ class EvidenceCollector:
 
     def analyze_repository(self) -> None:
         component = "repository-notices"
+        rav1e_evidence = self.ensure_custom_license_evidence("rav1e")
         license_record = self.collect_repository_file(
             REPOSITORY_LICENSE_PATH, "repository-license"
         )
         apache_record = self.collect_repository_file(
             REPOSITORY_APACHE_PATH, "repository-apache-license"
         )
+        rav1e_record = self.custom_license_records.get("rav1e", {}).get(
+            REPOSITORY_RAV1E_LICENSE_PATH
+        )
+        rav1e_notice: dict[str, Any] = {
+            "path": "/" + REPOSITORY_RAV1E_LICENSE_PATH,
+            "archive_path": "repository/" + REPOSITORY_RAV1E_LICENSE_PATH,
+            "version": REPOSITORY_RAV1E_VERSION,
+            "spdx": "BSD-2-Clause",
+            "attribution": REPOSITORY_RAV1E_ATTRIBUTION,
+            "source_url": REPOSITORY_RAV1E_SOURCE_URL,
+            "project_url": REPOSITORY_RAV1E_PROJECT_URL,
+            "expected_sha256": REPOSITORY_RAV1E_LICENSE_SHA256,
+        }
+        rav1e_entry = next(
+            (
+                entry
+                for entry in rav1e_evidence["files"]
+                if entry["kind"] == "repository"
+            ),
+            None,
+        )
+        if rav1e_entry is not None:
+            rav1e_notice.update(
+                {
+                    key: rav1e_entry[key]
+                    for key in (
+                        "present",
+                        "content_valid",
+                        "sha256",
+                        "expected_sha256",
+                        "size",
+                        "missing_markers",
+                    )
+                    if key in rav1e_entry
+                }
+            )
         details: dict[str, Any] = {
             "license_files": [],
             "archive_files": [],
@@ -1387,6 +1756,7 @@ class EvidenceCollector:
             "required_own_copyright": REPOSITORY_OWN_COPYRIGHT,
             "mit_license": REPOSITORY_LICENSE_PATH,
             "apache_license": REPOSITORY_APACHE_PATH,
+            "rav1e_notice": rav1e_notice,
         }
         if license_record is None:
             self.issue(
@@ -1453,9 +1823,14 @@ class EvidenceCollector:
                     "invalid_repository_apache_license",
                     f"Repository {REPOSITORY_APACHE_PATH} does not contain the Apache License 2.0 text",
                 )
+        if rav1e_record is not None:
+            details["license_files"].append(rav1e_record["repository_path"])
+            details["archive_files"].append(rav1e_record["archive_path"])
+            details["rav1e_license_sha256"] = rav1e_record["sha256"]
+            details["rav1e_license_size"] = rav1e_record["size"]
         details["files"] = [
             record
-            for record in (license_record, apache_record)
+            for record in (license_record, apache_record, rav1e_record)
             if record is not None
         ]
         license_metadata = []
@@ -1475,12 +1850,28 @@ class EvidenceCollector:
                     "spdx": "Apache-2.0",
                 }
             )
+        if rav1e_record is not None:
+            license_metadata.append(
+                {
+                    "kind": "repository-third-party-license-text",
+                    "path": rav1e_record["repository_path"],
+                    "spdx": "BSD-2-Clause",
+                    "version": REPOSITORY_RAV1E_VERSION,
+                    "attribution": REPOSITORY_RAV1E_ATTRIBUTION,
+                    "source_url": REPOSITORY_RAV1E_SOURCE_URL,
+                    "sha256": rav1e_record["sha256"],
+                }
+            )
         self.components[component] = {
-            "present": license_record is not None and apache_record is not None,
+            "present": license_record is not None
+            and apache_record is not None
+            and rav1e_record is not None,
             "details": details,
             "license_metadata": license_metadata,
             "source_references": [
-                "https://github.com/micschr0/ring-mqtt-ha-app-test"
+                "https://github.com/micschr0/ring-mqtt-ha-app-test",
+                REPOSITORY_RAV1E_PROJECT_URL,
+                REPOSITORY_RAV1E_SOURCE_URL,
             ],
             "license_files": details["license_files"],
         }
@@ -1651,6 +2042,43 @@ def render_notice(manifest: dict[str, Any]) -> str:
         )
     lines.extend(["", "Go ringstream notices:"])
     lines.append(json.dumps(manifest["go"], indent=2))
+    alpine_component = next(
+        (
+            component
+            for component in manifest["required_components"]
+            if component["id"] == "alpine-packages"
+        ),
+        None,
+    )
+    custom_evidence = (
+        alpine_component.get("details", {}).get("custom_license_evidence", {})
+        if alpine_component is not None
+        else {}
+    )
+    lines.extend(["", "Alpine custom-license evidence:"])
+    if custom_evidence:
+        for profile_name in sorted(custom_evidence):
+            profile = custom_evidence[profile_name]
+            lines.append(
+                f"- {profile_name}: {profile['meaning']} | "
+                f"valid={str(profile['valid']).lower()} | "
+                f"files: {', '.join(profile['license_files']) or 'MISSING'}"
+            )
+            for reference in profile["source_references"]:
+                lines.append(f"    source: {reference}")
+    else:
+        lines.append("- none")
+    lines.extend(["", "Repository third-party notices:"])
+    rav1e_notice = manifest.get("repository", {}).get("rav1e_notice")
+    if isinstance(rav1e_notice, dict):
+        lines.append(
+            f"- {rav1e_notice.get('path')} | {rav1e_notice.get('spdx')} "
+            f"v{rav1e_notice.get('version')} | {rav1e_notice.get('attribution')} | "
+            f"{rav1e_notice.get('source_url')} | "
+            f"content_valid={str(rav1e_notice.get('content_valid', False)).lower()}"
+        )
+    else:
+        lines.append("- none")
     lines.extend(
         [
             "",

@@ -114,11 +114,12 @@ The `build` job runs only the checked-in `ring-mqtt/` tree through
 5. Run `python3 test/collect-licenses.py --oci-tar
    ring-mqtt-app-amd64.oci.tar --repo-root "$GITHUB_WORKSPACE" --platform
    linux/amd64 --output licenses ...` with the extracted fork pin and version
-   arguments. The collector verifies and archives repository `LICENSE` and
-   `LICENSES/Apache-2.0.txt` in addition to image components. A missing
-   required component, changed/missing repository notice, unrecognized license
-   text/metadata or missing source reference fails the step before upload or
-   signing.
+   arguments. The collector verifies and archives repository `LICENSE`,
+   `LICENSES/Apache-2.0.txt` and `LICENSES/rav1e-BSD-2-Clause.txt` in addition
+   to image components, including required AOM/rav1e notice texts for the
+   known Alpine `custom` license packages. A missing required component,
+   changed/missing repository notice, unrecognized license text/metadata or
+   missing source reference fails the step before upload or signing.
 6. Write `run-metadata.json` from the same pinned workflow environment
    variables used by the build steps (non-publishing marker, run identity,
    app/fork/tool pins including Buildx `BUILDX_VERSION`/`BUILDX_SHA256`,
@@ -145,7 +146,7 @@ The signed artifact root contains:
 | `attestations/<digest>.provenance.intoto.json` | Extracted in-toto SLSA provenance statement verified by `test/verify-oci.py`. |
 | `run-metadata.json` | Repository, commit, ref, workflow ref, run id/attempt, app/fork/tool pins (including Buildx version/SHA-256, BuildKit, Syft scanner and Cosign), non-publishing flag and OCI archive size/SHA-256. |
 | `VERIFICATION.md` | Run-specific signature identity, run URL and verification commands; covered by `SHA256SUMS`. |
-| `licenses/license-manifest.json` | Structured verification manifest from `test/collect-licenses.py`, including repository LICENSE/Apache-2.0 metadata and hashes. |
+| `licenses/license-manifest.json` | Structured verification manifest from `test/collect-licenses.py`, including repository LICENSE/Apache-2.0/rav1e BSD-2-Clause metadata and hashes, and Alpine custom-license evidence. |
 | `licenses/licenses-and-notices.tar.gz` | Packaged notices, metadata snapshots, repository license notices, collected license/notice files and source references. |
 | `licenses/SHA256SUMS` | SHA-256 sums of `license-manifest.json` and `licenses-and-notices.tar.gz`; itself listed in the outer `SHA256SUMS`. |
 | `SHA256SUMS` | SHA-256 sums of every evidence file except the root `./SHA256SUMS` itself, including `licenses/SHA256SUMS`. |
@@ -155,20 +156,27 @@ The signed artifact root contains:
 
 - `license-manifest.json` — the same structured manifest, including
   `status`, `distribution_ready`, `blocking_issues`, `required_components`,
-  repository `LICENSE`/`LICENSES/Apache-2.0.txt` hashes and metadata,
-  Alpine/npm/Go metadata, collected-file hashes and source references;
-- `NOTICE.txt` — human-readable notices and component summary;
+  repository `LICENSE`/`LICENSES/Apache-2.0.txt` and
+  `LICENSES/rav1e-BSD-2-Clause.txt` hashes and metadata, Alpine
+  custom-license evidence, npm/Go metadata, collected-file hashes and source
+  references;
+- `NOTICE.txt` — human-readable notices and component summary, including
+  Alpine custom-license evidence and the rav1e notice attribution/source URL;
 - `SOURCE-OFFERS.md` — source references for required components, Alpine
   packages, npm packages and Go modules;
 - `metadata/apk-db-installed` — snapshot of `/lib/apk/db/installed`;
 - `metadata/ring-mqtt-package.json`, `metadata/npm-packages.json`,
   `metadata/go-modules.json` and `metadata/fork-pins.txt`;
-- `repository/LICENSE` and `repository/LICENSES/Apache-2.0.txt` — verified
-  repository root license and Apache-2.0 notice files;
+- `repository/LICENSE`, `repository/LICENSES/Apache-2.0.txt` and
+  `repository/LICENSES/rav1e-BSD-2-Clause.txt` — verified repository root
+  license, Apache-2.0 notice and required upstream rav1e BSD-2-Clause notice
+  files;
 - `rootfs/<path>` — collected license/notice files preserving their rootfs
   path (fork LICENSE and package manifest, Node runtime license, npm package
   license files, `/usr/share/licenses/**`,
-  `/usr/share/licenses/ringstream/**` and matching `/usr/share/doc/**` notices).
+  `/usr/share/licenses/ringstream/**`, matching `/usr/share/doc/**` notices
+  including AOM/rav1e `LICENSE`/`PATENTS` evidence, and other collected
+  notices).
 
 The manifest is marked `status: "pass"` and `distribution_ready: true` only
 when all required components are present and verified and no blocking issue is
@@ -269,12 +277,13 @@ manifest/archive plus the repository [LICENSE](../LICENSE).
 | Alpine base | `/etc/alpine-release` starts with `3.25.`; `alpine-baselayout`, `alpine-release`, `apk-tools` and `musl` present in `/lib/apk/db/installed`. | Recognized license expression from the APK `L:` metadata (e.g. `GPL-2.0-only`, `MIT`). | APK `U:` upstream URL plus Alpine aports `3.25-stable` paths (`main/alpine-baselayout`, `main/alpine-base`, `main/apk-tools`, `main/musl`). | Missing package, missing/unrecognized license metadata, missing source URL or wrong Alpine release blocks. |
 | BusyBox | `busybox` package present with recognized license metadata. | GPL-2.0 family (`GPL-2.0-only` in the pinned image). | APK `U:` URL (`https://busybox.net/`) and Alpine aports `main/busybox` at `3.25-stable`. | Missing package, non-GPL-family metadata or missing source URL blocks. |
 | OpenSSL | `libcrypto3` and `libssl3` present with matching versions. | Apache-2.0 (or legacy OpenSSL identifier). | APK `U:` URL (`https://www.openssl.org/`) and Alpine aports `main/openssl` at `3.25-stable`. | Missing library, version mismatch, unrecognized license or missing source URL blocks. |
-| FFmpeg | `ffmpeg` and `ffmpeg-libs` present with matching versions; both installed explicitly by the recipe. | GPL/LGPL family metadata (`GPL-2.0-or-later AND LGPL-2.1-or-later` in the pinned Alpine package). | APK `U:` URL (`https://ffmpeg.org/`) and Alpine aports `community/ffmpeg` at `3.25-stable`. | Missing package, version mismatch, unrecognized license or missing source URL blocks. |
-| Other Alpine packages | Every installed package has `P`, `V`, recognized `L:` license metadata and a valid HTTP(S) `U:` source URL; all packages are recorded in the manifest, `NOTICE.txt`, `SOURCE-OFFERS.md` and the APK database snapshot. | Recognized SPDX-style license expression (rejects `unknown`, `NOASSERTION`, `custom`, `UNLICENSED`, empty or malformed values). | Each package's APK `U:` metadata plus Alpine aports branch reference. | Any installed package with missing/unrecognized license metadata or missing source URL blocks. |
+| FFmpeg | `ffmpeg` and `ffmpeg-libs` present with matching versions; both installed explicitly by the recipe. Pinned `aom-doc=3.15.3-r0` and `rav1e-doc=0.8.1-r0` are installed explicitly to provide license documents for the transitive AV1 library dependencies. | GPL/LGPL family metadata (`GPL-2.0-or-later AND LGPL-2.1-or-later` in the pinned Alpine package). | APK `U:` URL (`https://ffmpeg.org/`) and Alpine aports `community/ffmpeg` at `3.25-stable`. | Missing package, version mismatch, unrecognized license or missing source URL blocks. |
+| Other Alpine packages | Every installed package has `P`, `V`, recognized `L:` license metadata and a valid HTTP(S) `U:` source URL; all packages are recorded in the manifest, `NOTICE.txt`, `SOURCE-OFFERS.md` and the APK database snapshot. | Recognized SPDX-style license expression (rejects `unknown`, `NOASSERTION`, `custom`, `UNLICENSED`, empty or malformed values) except the exact known AOM/rav1e packages in the next row. | Each package's APK `U:` metadata plus Alpine aports branch reference. | Any installed package with missing/unrecognized license metadata or missing source URL blocks. |
+| Alpine AOM/rav1e custom-license packages | `aom-libs` and `aom-doc` must have exact `L:BSD-2-Clause AND custom`; `rav1e-libs` and `rav1e-doc` must have exact `L:BSD-2-Clause custom`. AOM requires `/usr/share/doc/aom/LICENSE` (BSD-2-Clause with Alliance for Open Media copyright) and `/usr/share/doc/aom/PATENTS` (Alliance for Open Media Patent License 1.0). rav1e requires `/usr/share/doc/rav1e/PATENTS` (Alliance for Open Media Patent License 1.0) plus repository `LICENSES/rav1e-BSD-2-Clause.txt` matching the exact upstream rav1e `v0.8.1` LICENSE (SHA-256 `2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a`). All required files are collected and archived, with file hashes/references recorded per package and profile in the manifest. | `BSD-2-Clause` plus the Alliance for Open Media Patent License 1.0 for the Alpine `custom` component. | Alpine aports `main/aom` and `community/rav1e` at `3.25-stable`, `https://aomedia.org/`, and `https://github.com/xiph/rav1e/tree/v0.8.1` / `https://raw.githubusercontent.com/xiph/rav1e/v0.8.1/LICENSE`. | Missing/mismatched required license file, unknown package or non-exact expression using `custom`, or missing source reference blocks with `distribution_ready: false`. |
 | Ring-MQTT fork | `/opt/ring-mqtt/LICENSE` contains MIT text with `Copyright (c) 2022 tsightler`; `/opt/ring-mqtt/package.json` names `ring-mqtt` and declares MIT; `/opt/ring-mqtt/fork-revision` and `/opt/ring-mqtt/fork-source-sha256` match the pins in the repository Dockerfile. | MIT. | `https://github.com/micschr0/ring-mqtt/tree/960b199afd02e36aa1d8c4badbde92807a92fe54` and the matching archive URL; raw Git archive SHA-256 `424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14`. | Missing/changed license text, missing package manifest or pin mismatch blocks. |
 | npm production dependencies | `/opt/ring-mqtt/node_modules` package trees (including scoped and nested packages); every package has non-empty bundled license/notice text or recognized `license`/`licenses` metadata from its `package.json`; every direct dependency declared in the fork `package.json` is installed. | Each package's own license metadata/text; metadata-only packages are recorded in the manifest and `metadata/npm-packages.json`. Explicit `UNLICENSED`/unrecognized metadata blocks. | `https://registry.npmjs.org/<name>/<version>` plus the package's declared repository URL when present. | Missing package, missing/unrecognized license, missing direct dependency or missing source identity blocks. |
 | Go toolchain, modules and `ringstream` | `/opt/ring-mqtt/ringstream/ringstream` present, non-empty and executable; `/usr/share/licenses/ringstream/toolchain/LICENSE` and `PATENTS` non-empty; module license directories `<module>@<version>` contain non-empty notices; required direct module roots (`github.com/google/uuid`, `github.com/gorilla/websocket`, `github.com/pion/interceptor`, `github.com/pion/rtcp`, `github.com/pion/rtp`, `github.com/pion/webrtc/v4`) are present. | Go BSD-style toolchain license plus `PATENTS`; each module's own license notices. | `https://go.dev/dl/go1.27.5.src.tar.gz`, `https://github.com/golang/go/tree/go1.27.5`, and for each collected module `https://proxy.golang.org/<escaped-module>/@v/<version>.zip` and `https://pkg.go.dev/<module>@<version>`. | Missing binary, toolchain notice, module notice or required direct module blocks. |
-| Repository notices | [`LICENSE`](../LICENSE) and [`LICENSES/Apache-2.0.txt`](../LICENSES/Apache-2.0.txt) are read from the repository root passed as `--repo-root` (`$GITHUB_WORKSPACE` in the workflow). `LICENSE` is non-empty MIT text with `Copyright (c) 2022 tsightler` and `Copyright (c) 2026 micschr0 contributors`; the Apache file is non-empty text containing `Apache License` and `Version 2.0`. Both files and hashes are recorded in the manifest `repository` section and archived under `repository/`. The obsolete v5 go2rtc MIT license notice was removed after confirming no tracked Markdown link referenced it. | Repository MIT attribution and retained Apache-2.0 notice. | Repository files (`LICENSE`, `LICENSES/Apache-2.0.txt`). | Missing, empty or changed repository license/Apache-2.0 notice blocks with `distribution_ready: false`. |
+| Repository notices | [`LICENSE`](../LICENSE), [`LICENSES/Apache-2.0.txt`](../LICENSES/Apache-2.0.txt) and [`LICENSES/rav1e-BSD-2-Clause.txt`](../LICENSES/rav1e-BSD-2-Clause.txt) are read from the repository root passed as `--repo-root` (`$GITHUB_WORKSPACE` in the workflow). `LICENSE` is non-empty MIT text with `Copyright (c) 2022 tsightler` and `Copyright (c) 2026 micschr0 contributors`; the Apache file is non-empty text containing `Apache License` and `Version 2.0`; the rav1e notice is the exact upstream `v0.8.1` BSD-2-Clause LICENSE with `Copyright (c) 2017-2023, the rav1e contributors` (SHA-256 `2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a`, source `https://raw.githubusercontent.com/xiph/rav1e/v0.8.1/LICENSE`). All three files and hashes are recorded in the manifest `repository` section and archived under `repository/`. The obsolete v5 go2rtc MIT license notice was removed after confirming no tracked Markdown link referenced it. | Repository MIT attribution, retained Apache-2.0 notice and required upstream rav1e BSD-2-Clause notice. | Repository files (`LICENSE`, `LICENSES/Apache-2.0.txt`, `LICENSES/rav1e-BSD-2-Clause.txt`), `https://github.com/xiph/rav1e/tree/v0.8.1` and the upstream rav1e LICENSE URL. | Missing, empty or changed repository license/Apache-2.0/rav1e notice blocks with `distribution_ready: false`. |
 
 Source references are pointers to pinned upstream commits, package metadata,
 module proxies or Alpine aports paths; they are not a bundled full source
@@ -323,9 +332,12 @@ fixture with an attestation manifest, and negative fixtures covering missing
 Alpine packages/licenses, missing Node/fork/Go notices, pin mismatches, missing
 npm licenses/direct dependencies, unrecognized `UNLICENSED` metadata, empty
 license text, unsupported platforms and OCI path traversal. They also cover
-repository `LICENSE`/`LICENSES/Apache-2.0.txt` inclusion, upstream and own
-copyright attribution, Apache text validation and blocked missing/changed
-repository notices (8 passing tests). Repository checks
+repository `LICENSE`/`LICENSES/Apache-2.0.txt` and rav1e notice inclusion,
+upstream and own copyright attribution, Apache text validation, known AOM/rav1e
+`custom` license evidence positive/negative coverage (missing/mismatched
+required AOM/rav1e files, repository rav1e notice SHA-256/content, unknown
+`custom` package/expression rejection) and blocked missing/changed repository
+notices (10 passing tests). Repository checks
 that can be run offline are `python3 test/check-docs.py`,
 `python3 test/check-ci.py`, `python3 test/check-renovate.py`,
 `python3 test/test_verify_pins.py -v`, and

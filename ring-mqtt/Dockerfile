@@ -81,7 +81,7 @@ ARG BUILD_VERSION=2026.12.8
 ARG BUILD_REVISION=unknown
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     set -eu; \
-    apk add --cache-dir=/var/cache/apk --cache-packages --update-cache --no-progress ffmpeg=9.1-r0 ffmpeg-libs=9.1-r0; \
+    apk add --cache-dir=/var/cache/apk --cache-packages --update-cache --no-progress ffmpeg=9.1-r0 ffmpeg-libs=9.1-r0 aom-doc=3.15.3-r0 rav1e-doc=0.8.1-r0; \
     encoders=$(mktemp); \
     /usr/bin/ffmpeg -hide_banner -encoders > "$encoders"; \
     for encoder in libx264 libopus aac; do \
