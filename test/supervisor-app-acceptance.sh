@@ -2,10 +2,11 @@
 # shellcheck disable=SC2016
 # Synthetic proof for the guest logic in
 # .github/workflows/verify-supervisor-app.yml: dynamic candidate binding,
-# the 2026.12.1 baseline constants, the fetch refspec remap, option filtering,
-# repository identity, numeric version ordering, fresh-install path and the
-# restore gate ordering. It also checks the workflow's trigger and hard
-# constraints.
+# the build-repaired 2026.12.1 baseline constants (original authentic source
+# commit 0979af3/tree 20047ef plus the single busybox pin update), the fetch
+# refspec remap, option filtering, repository identity, numeric version
+# ordering, fresh-install path and the restore gate ordering. It also checks
+# the workflow's trigger and hard constraints.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -247,14 +248,29 @@ grep -Fq 'select($os.data.version == $haos and $supervisor.data.version == "2026
     die 'fresh guest readiness does not require HAOS 18.4 with the pinned Supervisor'
 pass 'guest readiness version pins'
 
-grep -Fq "BASELINE_SHA='0979af33180daa0c650c70f7ad7c4861ee608920'" "$work/guest.sh" ||
-    die '2026.12.1 baseline commit is not pinned'
-grep -Fq "BASELINE_TREE='20047ef79389451b5b2486fe1b0531a1a335deea'" "$work/guest.sh" ||
-    die '2026.12.1 baseline package tree is not pinned'
+grep -Fq "BASELINE_SHA='b7030f26f3195890e3a00310bc05a0c7e62ccb5d'" "$work/guest.sh" ||
+    die 'build-repaired 2026.12.1 baseline commit is not pinned'
+if grep -Fq "BASELINE_SHA='0979af33180daa0c650c70f7ad7c4861ee608920'" "$work/guest.sh"; then
+    die 'workflow still fetches the unmodified original baseline commit'
+fi
+grep -Fq "BASELINE_TREE='fba0adf5f866b5e0df4e25dc43ce229463387113'" "$work/guest.sh" ||
+    die 'build-repaired 2026.12.1 baseline package tree is not pinned'
 grep -Fq "BASELINE_VERSION='2026.12.1'" "$work/guest.sh" ||
     die '2026.12.1 baseline version is not pinned'
 grep -Fq "BASELINE_STAGE='experimental'" "$work/guest.sh" ||
     die '2026.12.1 baseline stage is not experimental'
+for needed in \
+    'Repaired 2026.12.1 baseline (2026-12-21):' \
+    '0979af33180daa0c650c70f7ad7c4861ee608920' \
+    '20047ef79389451b5b2486fe1b0531a1a335deea' \
+    'b7030f26f3195890e3a00310bc05a0c7e62ccb5d' \
+    'fba0adf5f866b5e0df4e25dc43ce229463387113' \
+    'busybox=1.37.0-r32 -> busybox=1.37.0-r35' \
+    'Alpine v3.24' \
+    '2026-12-21'; do
+    grep -Fq "$needed" "$work/guest.sh" ||
+        die "workflow does not document repaired baseline provenance: $needed"
+done
 if grep -Fq 'BASELINE_FORK' "$work/guest.sh" "$work/fresh-guest.sh"; then
     die '2026.12.1 baseline must not carry a fork marker expectation'
 fi
@@ -275,7 +291,7 @@ grep -Fq 'CANDIDATE_SHA=%s\nCANDIDATE_TREE=%s' "$workflow" ||
     die 'workflow does not export the resolved candidate SHA and tree'
 grep -Fq 'text.count(token) != 1' "$workflow" ||
     die 'workflow does not enforce exact placeholder injection'
-pass 'dynamic candidate binding and 2026.12.1 baseline pin'
+pass 'dynamic candidate binding and build-repaired 2026.12.1 baseline pin'
 
 grep -Fq "SHARED_OPTION_KEYS='" "$work/guest.sh" ||
     die 'upgrade guest does not define retained shared option keys'

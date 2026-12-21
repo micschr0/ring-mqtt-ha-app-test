@@ -88,8 +88,13 @@ jobs:
           REPO_URL='https://github.com/micschr0/ring-mqtt-ha-app-test'
           REPO_ID='0d33c41d'
           APP_ID='0d33c41d_ring_mqtt_test'
-          BASELINE_SHA='0979af33180daa0c650c70f7ad7c4861ee608920'
-          BASELINE_TREE='20047ef79389451b5b2486fe1b0531a1a335deea'
+          # Repaired 2026.12.1 baseline (2026-12-21): b7030f26f3195890e3a00310bc05a0c7e62ccb5d
+          # ring-mqtt tree fba0adf5f866b5e0df4e25dc43ce229463387113; original authentic
+          # 0979af33180daa0c650c70f7ad7c4861ee608920 tree
+          # 20047ef79389451b5b2486fe1b0531a1a335deea. Only change: ring-mqtt/Dockerfile
+          # busybox=1.37.0-r32 -> busybox=1.37.0-r35 for Alpine v3.24 r35 (r32 removed).
+          BASELINE_SHA='b7030f26f3195890e3a00310bc05a0c7e62ccb5d'
+          BASELINE_TREE='fba0adf5f866b5e0df4e25dc43ce229463387113'
           BASELINE_VERSION='2026.12.1'
           BASELINE_STAGE='experimental'
           CANDIDATE_SHA='__CANDIDATE_SHA__'
