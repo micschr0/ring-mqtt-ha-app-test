@@ -36,11 +36,12 @@ try {
         throw new Error()
     }
     const mqtt = new URL(options.mqtt_url)
+    const brokerHost = mqtt.hostname.toLowerCase()
     const plaintext = mqtt.protocol === 'mqtt:'
     const auto = mqtt.username === 'auto_username' || mqtt.password === 'auto_password'
     if (process.env.MQTTJS_SOCKS_PROXY) throw new Error()
     if (plaintext) {
-        if (mqtt.hostname !== 'core-mosquitto' || (mqtt.port || '1883') !== '1883') throw new Error()
+        if (brokerHost !== 'core-mosquitto' || (mqtt.port || '1883') !== '1883') throw new Error()
         const brokerOptions = mqttOptions(mqtt.href, options.mqtt_options)
         if (brokerOptions.socksProxy || brokerOptions.unixSocket || brokerOptions.forceNativeWebSocket) {
             throw new Error()
@@ -61,8 +62,8 @@ try {
     if (plaintext) {
         failure = 'Supervisor MQTT service must be core-mosquitto:1883 without TLS'
         const service = await request('/services/mqtt')
-        if (service?.host !== mqtt.hostname || service.port !== Number(mqtt.port || '1883') ||
-            service.ssl !== false) throw new Error()
+        if (typeof service?.host !== 'string' || service.host.toLowerCase() !== brokerHost ||
+            service.port !== Number(mqtt.port || '1883') || service.ssl !== false) throw new Error()
         if (auto) {
             failure = 'Supervisor MQTT service did not supply credentials'
             if (typeof service.username !== 'string' || !service.username ||
@@ -103,4 +104,5 @@ try {
 }
 
 console.info('Ring-MQTT launcher: Supervisor and MQTT options validated; starting the app.')
+await import('./web-hardening.mjs')
 await import('./ring-mqtt.js')

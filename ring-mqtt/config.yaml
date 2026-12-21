@@ -14,6 +14,8 @@ supervisor_api_tcp: false
 services: ["mqtt:need"]
 ports:
   8554/tcp: null
+ports_description:
+  8554/tcp: Optional LAN RTSP streaming. Use only with explicit RTSP credentials and restricted network access.
 map:
   - type: ssl
     read_only: true

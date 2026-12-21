@@ -42,7 +42,7 @@ if (process.env.RING_MQTT_SUPERVISOR_FIXTURE) {
                 assert.equal(process.env.HAMQTTUSER, undefined)
                 assert.equal(process.env.HAMQTTPASS, undefined)
                 if (mqtt.protocol === 'mqtt:') {
-                    assert.equal(mqtt.hostname, 'core-mosquitto')
+                    assert.equal(mqtt.hostname.toLowerCase(), 'core-mosquitto')
                     assert.equal(mqtt.port, '1883')
                     const explicit = process.env.RING_MQTT_SUPERVISOR_FIXTURE === 'explicit local credentials'
                     assert.equal(config.data.brokerOptions.username, explicit ? 'explicit-user' : 'test:user')
@@ -82,6 +82,7 @@ if (process.env.RING_MQTT_SUPERVISOR_FIXTURE) {
             await fs.symlink(join(source, name), join(app, name))
         }
         await fs.copyFile(new URL('../ring-mqtt/supervisor.mjs', import.meta.url), join(app, 'supervisor.mjs'))
+        await fs.copyFile(new URL('../ring-mqtt/web-hardening.mjs', import.meta.url), join(app, 'web-hardening.mjs'))
         const recipe = await fs.readFile(new URL('../ring-mqtt/Dockerfile', import.meta.url), 'utf8')
         const [node, ...args] = JSON.parse(recipe.match(/^ENTRYPOINT (.+)$/m)[1])
         assert.equal(node, 'node')
@@ -98,12 +99,14 @@ if (process.env.RING_MQTT_SUPERVISOR_FIXTURE) {
         const local = 'mqtt://auto_username:auto_password@core-mosquitto'
         const tls = 'mqtts://reader:synthetic@broker.invalid'
         const checks = [
-            { name: 'default MQTT credentials', url: local, requests: ['/info', '/services/mqtt'] },
+            { name: 'default MQTT credentials', url: local, requests: ['/info', '/services/mqtt'], success: true },
             { name: 'explicit local credentials', url: 'mqtt://explicit-user:synthetic@core-mosquitto:1883',
-                version: '2027.1.0', mqttOptions: '--keepalive=30', requests: ['/info', '/services/mqtt'] },
+                version: '2027.1.0', mqttOptions: '--keepalive=30', requests: ['/info', '/services/mqtt'], success: true },
+            { name: 'mixed-case local broker and Supervisor service host', url: 'mqtt://auto_username:auto_password@Core-Mosquitto',
+                broker: { host: 'CORE-MOSQUITTO' }, requests: ['/info', '/services/mqtt'], success: true },
             { name: 'external TLS with CA and client certificate', url: tls,
-                debug: false, mqttOptions: `--ca=${ca},--cert=${cert},--key=${key}`, requests: ['/info'] },
-            { name: 'debug on', debug: true, requests: ['/info', '/services/mqtt'] },
+                debug: false, mqttOptions: `--ca=${ca},--cert=${cert},--key=${key}`, requests: ['/info'], success: true },
+            { name: 'debug on', debug: true, requests: ['/info', '/services/mqtt'], success: true },
             { name: 'debug string rejected', debug: 'synthetic-invalid-debug', requests: [], failure: /debug must be a boolean/ },
             { name: 'debug null rejected', debug: null, requests: [], failure: /debug must be a boolean/ },
             { name: 'missing socket', noSocket: true, requests: [] },
@@ -123,7 +126,7 @@ if (process.env.RING_MQTT_SUPERVISOR_FIXTURE) {
             { name: 'Supervisor MQTT TLS service', broker: { ssl: true }, requests: ['/info', '/services/mqtt'] },
             { name: 'missing Supervisor MQTT credentials', broker: { password: '' }, requests: ['/info', '/services/mqtt'] }
         ]
-        for (const [index, check] of checks.entries()) {
+        for (const check of checks) {
             const requests = []
             const supervisor = createServer((request, response) => {
                 assert.equal(request.method, 'GET')
@@ -153,7 +156,7 @@ if (process.env.RING_MQTT_SUPERVISOR_FIXTURE) {
                 const child = run(process.execPath, [
                     '--experimental-test-module-mocks', '--import', fileURLToPath(import.meta.url), ...args
                 ], { cwd: app, timeout: 20000, env })
-                if (index < 4) {
+                if (check.success) {
                     const { stdout, stderr } = await child
                     assert.match(stdout, /^Ring-MQTT launcher: Supervisor and MQTT options validated; starting the app\.$/m)
                     assert.match(stdout, /^Production entrypoint listening without a Ring token\.$/m, `${check.name}: ${stderr}`)
