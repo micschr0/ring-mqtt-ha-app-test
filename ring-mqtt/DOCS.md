@@ -1,8 +1,8 @@
 # Ring-MQTT 2026.12.8 App Documentation
 
-This guide describes the v6 **Ring-MQTT (AMD64-Vorschau)** app `2026.12.8` consolidation candidate. The app is source-only: Supervisor builds it from the repository package during install and update. The original authentic `2026.12.1` source baseline is commit `0979af33180daa0c650c70f7ad7c4861ee608920` (package tree `20047ef79389451b5b2486fe1b0531a1a335deea`); the acceptance workflow uses the build-repaired `2026.12.1` baseline commit `b7030f26f3195890e3a00310bc05a0c7e62ccb5d` (package tree `fba0adf5f866b5e0df4e25dc43ce229463387113`), a direct child differing only in `ring-mqtt/Dockerfile` `busybox=1.37.0-r32` to `busybox=1.37.0-r35` because Alpine v3.24 main removed r32 and provides r35 (repaired 2026-12-21). The historical `2026.12.7` preview is supporting evidence only. Acceptance evidence for the current candidate is tracked in [Release evidence](../docs/RELEASE.md) and [Test report](../docs/TEST-REPORT.md); real Ring/media acceptance remains open.
+This guide describes the v6 **Ring-MQTT (AMD64-Vorschau)** app `2026.12.8`. The app is source-only: Supervisor builds it from the repository package during install and update. The original authentic `2026.12.1` source baseline is commit `0979af33180daa0c650c70f7ad7c4861ee608920` (package tree `20047ef79389451b5b2486fe1b0531a1a335deea`); the acceptance workflow uses the build-repaired `2026.12.1` baseline commit `b7030f26f3195890e3a00310bc05a0c7e62ccb5d` (package tree `fba0adf5f866b5e0df4e25dc43ce229463387113`), a direct child differing only in `ring-mqtt/Dockerfile` `busybox=1.37.0-r32` to `busybox=1.37.0-r35` because Alpine v3.24 main removed r32 and provides r35 (repaired 2026-12-21). The historical `2026.12.7` preview is supporting evidence only. Acceptance evidence is recorded in [Release evidence](../docs/RELEASE.md) and [Test report](../docs/TEST-REPORT.md); real Ring/media acceptance remains open.
 
-Documentation date: `2026-12-21`; consolidation candidate based on commit `0c4585f` plus the T1/T7/T11 changes.
+Documentation date: `2026-12-21`; v6 app `2026.12.8`. Acceptance evidence is recorded in [Release evidence](../docs/RELEASE.md) and [Test report](../docs/TEST-REPORT.md).
 
 ## Requirements
 
@@ -81,8 +81,8 @@ For an existing installation from the canonical repository URL without a suffix 
 - `branch: dev`, `legacy_ingress_password`, `allow_insecure_mqtt` and `legacy_ingress_admin_ids` are retired. Remove them and review the resulting options; new defaults do not rewrite saved options automatically.
 - An installation made from `#amd64-preview` (`dfa6ce54_ring_mqtt_test`) or as a local app (`local_ring_mqtt_test`) keeps separate data. It cannot be updated into `0d33c41d_ring_mqtt_test` under the same identity; migrate explicitly and never run two instances with the same Ring devices on the same broker topic tree.
 - If an earlier build retained alarm codes or sensitive camera topics, follow [Alarm discovery and retained topics](#alarm-discovery-and-disarm-commands) and [Operations: retained MQTT cleanup](../docs/OPERATIONS.md#retained-mqtt-cleanup).
-- Fresh `2026.12.8` installation is covered by a separate clean-guest matrix job (exact default options `enable_cameras: false`/`debug: false`, private state mode `0600`, candidate fork marker, ingress readiness) that is prepared but not yet run for the current candidate. A backup restore of a `2026.12.1` app backup restores the old version, old-schema options and data under the same ID.
-- The historical `2026.12.7`-to-`2026.12.8` guest run is supporting evidence only. See [Release evidence](../docs/RELEASE.md#evidence) for what it proved, the exact current workflow run still needed and what remains open.
+- Fresh `2026.12.8` installation is covered by a separate clean-guest matrix job (exact default options `enable_cameras: false`/`debug: false`, private state mode `0600`, candidate fork marker, ingress readiness); recorded acceptance results are in [Release evidence](../docs/RELEASE.md#evidence). A backup restore of a `2026.12.1` app backup restores the old version, old-schema options and data under the same ID.
+- The historical `2026.12.7`-to-`2026.12.8` guest run is supporting evidence only. See [Release evidence](../docs/RELEASE.md#evidence) for recorded acceptance results and what remains open.
 
 ## Cameras and recordings
 
