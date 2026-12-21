@@ -2,7 +2,8 @@
 """Verify Docker, BuildKit, release-tool, Go and Alpine APK pins against official sources.
 
 The script reads the pins from ring-mqtt/Dockerfile,
-.github/workflows/verify-amd64.yml and .github/workflows/release-evidence.yml,
+.github/workflows/verify-amd64.yml, .github/workflows/release-evidence.yml and
+the manual E2E workflows verify-supervisor-app.yml and verify-supervisor-lab.yml,
 then checks them with read-only network requests against Docker Hub's registry,
 GitHub release checksum assets, go.dev and the official Alpine indexes.
 """
@@ -83,6 +84,12 @@ def parse_pins():
     )
     release_workflow = (
         ROOT / ".github" / "workflows" / "release-evidence.yml"
+    ).read_text(encoding="utf-8")
+    app_workflow = (
+        ROOT / ".github" / "workflows" / "verify-supervisor-app.yml"
+    ).read_text(encoding="utf-8")
+    lab_workflow = (
+        ROOT / ".github" / "workflows" / "verify-supervisor-lab.yml"
     ).read_text(encoding="utf-8")
 
     node = re.search(
@@ -190,6 +197,39 @@ def parse_pins():
     if '"$COSIGN_SHA256"' not in release_workflow:
         fail("release-evidence.yml cosign binary verification must use $COSIGN_SHA256")
 
+    e2e_cosign_pins: dict[str, tuple[str, str]] = {}
+    for name, text in (
+        ("verify-supervisor-app.yml", app_workflow),
+        ("verify-supervisor-lab.yml", lab_workflow),
+    ):
+        versions = re.findall(
+            r"^[ \t]*cosign-release:[ \t]*(v[0-9]+\.[0-9]+\.[0-9]+)[ \t]*$",
+            text,
+            re.MULTILINE,
+        )
+        checksums = re.findall(
+            r"^[ \t]*printf '%s  %s\\n' ([0-9a-f]{64}) \\$",
+            text,
+            re.MULTILINE,
+        )
+        if len(versions) != 1 or len(checksums) != 1:
+            fail(
+                f"{name} must pin exactly one cosign-release version and one "
+                "printf checksum line for the cosign binary"
+            )
+        if (
+            versions[0] != cosign_version.group(1)
+            or checksums[0] != cosign_sha256.group(1)
+        ):
+            fail(
+                "Cosign pin mismatch between release-evidence.yml "
+                f"({cosign_version.group(1)} {cosign_sha256.group(1)}) and "
+                f"{name} ({versions[0]} {checksums[0]})"
+            )
+        if '"$(command -v cosign)" | sha256sum --strict -c -' not in text:
+            fail(f"{name} must verify the installed cosign binary hash")
+        e2e_cosign_pins[name] = (versions[0], checksums[0])
+
     flat = re.sub(r"\\\n", " ", dockerfile)
     apk_pins: list[tuple[str, str]] = []
     for command in re.finditer(r"\bapk add\b([^;]+)", flat):
@@ -226,6 +266,7 @@ def parse_pins():
         "syft_scanner_digest": syft.group(2),
         "cosign_version": cosign_version.group(1),
         "cosign_sha256": cosign_sha256.group(1),
+        "e2e_cosign_pins": e2e_cosign_pins,
         "alpine_branch": alpine_branch,
         "apk_pins": apk_pins,
     }
@@ -362,6 +403,12 @@ def main() -> None:
         "cosign-linux-amd64",
         pins["cosign_sha256"],
     )
+    print(
+        "PASS cosign consistency  "
+        "release-evidence.yml, verify-supervisor-app.yml and "
+        f"verify-supervisor-lab.yml use {pins['cosign_version']} "
+        f"{pins['cosign_sha256']}"
+    )
 
     check_go_stable(pins["go_tag"])
     check_alpine_apks(pins["alpine_branch"], pins["apk_pins"])
@@ -369,7 +416,7 @@ def main() -> None:
         f"All pins verified against official sources: Node {pins['node_tag']}, "
         f"Go {pins['go_tag']}, BuildKit {pins['buildkit_tag']}, "
         f"Buildx {pins['buildx_version']}, Syft scanner {pins['syft_scanner_tag']}, "
-        f"Cosign {pins['cosign_version']}, "
+        f"Cosign {pins['cosign_version']} (release-evidence and E2E workflows consistent), "
         f"Alpine v{pins['alpine_branch']} ({len(set(pins['apk_pins']))} APK pins)."
     )
 

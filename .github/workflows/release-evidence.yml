@@ -196,6 +196,8 @@ jobs:
               "alpine_branch": os.environ.get("ALPINE_BRANCH"),
               "go_version": os.environ.get("GO_VERSION"),
               "buildkit": os.environ["BUILDKIT_IMAGE"],
+              "buildx_release": os.environ["BUILDX_VERSION"],
+              "buildx_sha256": os.environ["BUILDX_SHA256"],
               "sbom_scanner": os.environ["SYFT_SCANNER_IMAGE"],
               "cosign_release": os.environ["COSIGN_VERSION"],
               "oci_archive": {

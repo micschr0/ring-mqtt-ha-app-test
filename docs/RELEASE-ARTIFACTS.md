@@ -57,7 +57,7 @@ license evidence and verification results.
 | Top-level permissions | `contents: read` | No write permissions at workflow level; no credentials are persisted by checkout. |
 | Sign job permissions | `contents: read`, `id-token: write` | `id-token: write` is scoped only to the signing job for GitHub OIDC keyless signing. |
 | Runner | `ubuntu-24.04` | Matches the existing AMD64 build workflow runner family; Docker CLI/engine comes from the GitHub-hosted runner. |
-| Buildx plugin | `docker/buildx` `v0.39.1`, `buildx-v0.39.1.linux-amd64`, SHA-256 `903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4` | Downloaded from the official GitHub release, hash-verified before use, and loaded as `docker-buildx` through a private `DOCKER_CONFIG` plugin directory. Matches the official `checksums.txt` entry for `v0.39.1`. |
+| Buildx plugin | `docker/buildx` `v0.39.1`, `buildx-v0.39.1.linux-amd64`, SHA-256 `903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4` | Downloaded from the official GitHub release, hash-verified before use, and loaded as `docker-buildx` through a private `DOCKER_CONFIG` plugin directory. Matches the official `checksums.txt` entry for `v0.39.1`; version and SHA-256 are recorded in `run-metadata.json`. |
 | Checkout | `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` (`v7.0.1`) | Pinned by full commit SHA; `persist-credentials: false`. |
 | Upload artifact | `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9` (`v7.0.2`) | Pinned by full commit SHA. |
 | Download artifact | `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333` (`v8.0.2`) | Pinned by full commit SHA. |
@@ -74,13 +74,16 @@ scanner digests, the official Sigstore release checksum file for `v3.1.6`, the
 official Docker buildx release checksum file for `v0.39.1`, and
 `test/verify-pins.py` also checks Node, Go stable and Alpine packages.
 `test/verify-pins.py` enforces that the BuildKit image pin in
-`release-evidence.yml` matches `verify-amd64.yml`, and verifies the Buildx,
-Syft scanner and Cosign pins read-only. `test/check-renovate.py` verifies
-Renovate coverage for all of these release-evidence tool pins alongside the
-other 22 regex-managed pin matches; the duplicated BuildKit pin is grouped in
-one package rule so both workflow files stay in sync. The workflow contains no
-secret references; the sign job obtains only a short-lived GitHub OIDC token
-through `id-token: write`.
+`release-evidence.yml` matches `verify-amd64.yml`, that the Cosign version and
+binary SHA-256 match across `release-evidence.yml`,
+`verify-supervisor-app.yml` and `verify-supervisor-lab.yml`, and verifies the
+Buildx, Syft scanner and Cosign pins read-only. `test/check-renovate.py` verifies
+Renovate coverage for all release-evidence tool pins and the E2E Cosign pins
+alongside the other regex-managed pin matches (24 total); the duplicated
+BuildKit and Cosign pins are each grouped in one package rule so the affected
+workflow files stay in sync. The workflow contains no secret references; the
+sign job obtains only a short-lived GitHub OIDC token through
+`id-token: write`.
 
 ## Workflow stages and artifact bundle
 
@@ -113,10 +116,11 @@ The `build` job runs only the checked-in `ring-mqtt/` tree through
    signing.
 6. Write `run-metadata.json` from the same pinned workflow environment
    variables used by the build steps (non-publishing marker, run identity,
-   app/fork/tool pins and OCI archive size/SHA-256), generate `SHA256SUMS` over
-   every evidence file except the root `./SHA256SUMS` itself (so
-   `licenses/SHA256SUMS` is covered), and upload the intermediate unsigned
-   artifact with `retention-days: 1`.
+   app/fork/tool pins including Buildx `BUILDX_VERSION`/`BUILDX_SHA256`,
+   BuildKit, Syft scanner and Cosign values, and OCI archive size/SHA-256),
+   generate `SHA256SUMS` over every evidence file except the root
+   `./SHA256SUMS` itself (so `licenses/SHA256SUMS` is covered), and upload the
+   intermediate unsigned artifact with `retention-days: 1`.
 7. The separate `sign` job downloads the unsigned artifact, checks
    `SHA256SUMS`, installs and hash-verifies pinned `cosign`, signs
    `SHA256SUMS` with keyless GitHub OIDC into `SHA256SUMS.sigstore.json`,
@@ -134,7 +138,7 @@ The signed artifact root contains:
 | `oci-verification.json` | JSON result from `test/verify-oci.py` (layout index hash, platform manifest digest, config digest, diff IDs and predicate types). |
 | `attestations/<digest>.sbom.spdx.json` | Extracted SPDX predicate verified by `test/verify-oci.py`. |
 | `attestations/<digest>.provenance.intoto.json` | Extracted in-toto SLSA provenance statement verified by `test/verify-oci.py`. |
-| `run-metadata.json` | Repository, commit, ref, workflow ref, run id/attempt, app/fork/tool pins, non-publishing flag and OCI archive size/SHA-256. |
+| `run-metadata.json` | Repository, commit, ref, workflow ref, run id/attempt, app/fork/tool pins (including Buildx version/SHA-256, BuildKit, Syft scanner and Cosign), non-publishing flag and OCI archive size/SHA-256. |
 | `VERIFICATION.md` | Run-specific signature identity, run URL and verification commands; covered by `SHA256SUMS`. |
 | `licenses/license-manifest.json` | Structured verification manifest from `test/collect-licenses.py`, including repository LICENSE/Apache-2.0 metadata and hashes. |
 | `licenses/licenses-and-notices.tar.gz` | Packaged notices, metadata snapshots, repository license notices, collected license/notice files and source references. |
@@ -241,7 +245,8 @@ diff <(jq -S 'del(.generated_at)' licenses/license-manifest.json) \
 Check run metadata and confirm the workflow did not publish anything:
 
 ```bash
-jq -e '.non_publishing == true and .repository == "micschr0/ring-mqtt-ha-app-test"' \
+jq -e '.non_publishing == true and .repository == "micschr0/ring-mqtt-ha-app-test"
+  and (.buildx_release | length > 0) and (.buildx_sha256 | length == 64)' \
   run-metadata.json
 jq -r '.commit, .app_version, .fork_revision, .oci_archive.sha256' \
   run-metadata.json

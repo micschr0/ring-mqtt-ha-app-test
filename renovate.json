@@ -6,7 +6,7 @@
   ],
   "description": [
     "Ring-MQTT Home Assistant app dependency policy.",
-    "Covers Dockerfile base images, pinned fork commit (archive SHA-256 is a coupled manual pin), GitHub Actions, release-evidence Buildx/BuildKit/Syft scanner/Cosign pins, npm/fork lockfiles, Alpine APKs, manual E2E QEMU/OVMF/HAOS pins and the Mosquitto test broker.",
+    "Covers Dockerfile base images, pinned fork commit (archive SHA-256 is a coupled manual pin), GitHub Actions, release-evidence Buildx/BuildKit/Syft scanner/Cosign pins, manual E2E Cosign pins, npm/fork lockfiles, Alpine APKs, manual E2E QEMU/OVMF/HAOS pins and the Mosquitto test broker.",
     "No automerge: every update requires the standard CI check and human review."
   ],
   "timezone": "Etc/UTC",
@@ -142,6 +142,21 @@
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver",
       "autoReplaceStringTemplate": "COSIGN_VERSION: {{{newValue}}}\n  COSIGN_SHA256: {{{newDigest}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned Cosign release version and SHA-256 checksum in the manual E2E workflows; grouped with the release-evidence Cosign pin and checked for cross-workflow consistency by test/verify-pins.py.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+      ],
+      "matchStrings": [
+        "cosign-release: (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)(?<between>[\\s\\S]*?)(?<prefix>printf '[^']*' )(?<currentDigest>[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "sigstore/cosign",
+      "packageNameTemplate": "sigstore/cosign",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver",
+      "autoReplaceStringTemplate": "cosign-release: {{{newValue}}}{{{between}}}{{{prefix}}}{{{newDigest}}}"
     },
     {
       "customType": "regex",
@@ -385,6 +400,17 @@
       "groupSlug": "buildkit-image",
       "addLabels": [
         "buildkit"
+      ]
+    },
+    {
+      "description": "Keep the duplicated Cosign release version and binary SHA-256 pins in release-evidence.yml and the manual E2E workflows in one reviewed PR; test/verify-pins.py fails on drift.",
+      "matchPackageNames": [
+        "sigstore/cosign"
+      ],
+      "groupName": "Cosign release verifier",
+      "groupSlug": "cosign-release-verifier",
+      "addLabels": [
+        "cosign"
       ]
     },
     {

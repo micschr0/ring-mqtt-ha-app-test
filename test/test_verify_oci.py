@@ -248,7 +248,13 @@ class VerifyOCI(unittest.TestCase):
 
     def test_rejects_excluded_agent_paths_in_oci_layers(self):
         predicates = {SPDX: spdx(), SLSA_1: provenance_v1()}
-        for name in ("AGENTS.md", "nested/CLAUDE.md", ".agent-work/state.json"):
+        for name in (
+            "AGENTS.md",
+            "nested/CLAUDE.md",
+            ".agent-work/state.json",
+            ".git",
+            ".git/config",
+        ):
             with self.subTest(name=name):
                 with tarfile.open(
                     fileobj=bundle(

@@ -193,6 +193,7 @@ def check_policy(config: dict) -> None:
         "eclipse-mosquitto",
         "home-assistant/operating-system",
         "moby/buildkit",
+        "sigstore/cosign",
     ):
         grouped = [r for r in rules if package_name in r.get("matchPackageNames", []) and r.get("groupName")]
         require(bool(grouped), f"missing dedicated group rule for {package_name}")
@@ -393,8 +394,55 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         '"$COSIGN_SHA256"' in release_workflow,
         "release-evidence.yml cosign binary check must use $COSIGN_SHA256",
     )
+    for workflow in (
+        ".github/workflows/verify-supervisor-app.yml",
+        ".github/workflows/verify-supervisor-lab.yml",
+    ):
+        text = read(workflow)
+        installer = re.search(
+            r"^\s*cosign-release:\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$",
+            text,
+            re.MULTILINE,
+        )
+        checksum = re.search(
+            r"^\s*printf '%s  %s\\n' ([0-9a-f]{64}) \\$",
+            text,
+            re.MULTILINE,
+        )
+        require(installer is not None, f"{workflow} Cosign installer version pin missing")
+        require(checksum is not None, f"{workflow} Cosign binary SHA-256 pin missing")
+        require(
+            installer.group(1) == cosign_version.group(1)
+            and checksum.group(1) == cosign_sha256.group(1),
+            f"{workflow} Cosign pin differs from release-evidence.yml",
+        )
+        require(
+            '"$(command -v cosign)" | sha256sum --strict -c -' in text,
+            f"{workflow} must verify the installed cosign binary hash",
+        )
+        workflow_cosign_matches = [
+            item
+            for item in matches
+            if item["file"] == workflow
+            and item["manager"].get("packageNameTemplate") == "sigstore/cosign"
+        ]
+        require(
+            len(workflow_cosign_matches) == 1,
+            f"{workflow} Cosign manager matched {len(workflow_cosign_matches)} pins, expected 1",
+        )
+        require(
+            workflow_cosign_matches[0]["manager"].get("datasourceTemplate")
+            == "github-release-attachments"
+            and workflow_cosign_matches[0]["groups"].get("currentValue")
+            == installer.group(1)
+            and workflow_cosign_matches[0]["groups"].get("currentDigest")
+            == checksum.group(1),
+            f"{workflow} Cosign manager does not match its version and SHA-256 pin",
+        )
     for snippet in (
         '"buildkit": os.environ["BUILDKIT_IMAGE"]',
+        '"buildx_release": os.environ["BUILDX_VERSION"]',
+        '"buildx_sha256": os.environ["BUILDX_SHA256"]',
         '"sbom_scanner": os.environ["SYFT_SCANNER_IMAGE"]',
         '"cosign_release": os.environ["COSIGN_VERSION"]',
     ):
@@ -410,6 +458,8 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         (".github/workflows/release-evidence.yml", "docker/buildx", "github-release-attachments"): 1,
         (".github/workflows/release-evidence.yml", "docker/buildkit-syft-scanner", "docker"): 1,
         (".github/workflows/release-evidence.yml", "sigstore/cosign", "github-release-attachments"): 1,
+        (".github/workflows/verify-supervisor-app.yml", "sigstore/cosign", "github-release-attachments"): 1,
+        (".github/workflows/verify-supervisor-lab.yml", "sigstore/cosign", "github-release-attachments"): 1,
         (".github/workflows/verify-supervisor-app.yml", "eclipse-mosquitto", "docker"): 2,
         (".github/workflows/verify-supervisor-app.yml", "home-assistant/operating-system", "github-releases"): 4,
         (".github/workflows/verify-supervisor-lab.yml", "home-assistant/operating-system", "github-releases"): 4,
@@ -428,7 +478,7 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         actual_counts == expected_counts,
         f"Renovate pin match counts differ: {actual_counts} != {expected_counts}",
     )
-    require(len(matches) == 22, f"expected 22 Renovate regex matches, got {len(matches)}")
+    require(len(matches) == 24, f"expected 24 Renovate regex matches, got {len(matches)}")
 
     app_workflow = read(".github/workflows/verify-supervisor-app.yml")
     mosquitto = re.search(
@@ -526,6 +576,15 @@ def check_surfaces(config: dict, matches: list[dict]) -> None:
         "SHA256SUMS" in docs and "sha256" in docs and "manual" in strategy.lower(),
         "docs must document coupled HAOS SHA-256 and manual E2E review",
     )
+    require(
+        "verify-supervisor-lab.yml" in docs
+        and "verify-supervisor-app.yml" in docs
+        and "Cosign" in docs
+        and "24 regex matches" in strategy
+        and "24 total" in read("docs/RELEASE-ARTIFACTS.md")
+        and "24 regex matches" in read("docs/TEST-REPORT.md"),
+        "docs must document E2E Cosign pin coverage and the 24-match Renovate count",
+    )
 
     actions_uses = []
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
@@ -556,8 +615,9 @@ def main() -> int:
     check_surfaces(config, matches)
     print(
         "PASS: renovate.json policy is valid (no automerge, 3-day cooldown, "
-        "security priority, patch/digest/BuildKit groups) and all Dockerfile, "
-        "Git SHA, fork, BuildKit, Buildx, Syft scanner, Cosign, Mosquitto, HAOS "
+        "security priority, patch/digest/BuildKit/Cosign groups) and all Dockerfile, "
+        "Git SHA, fork, BuildKit, Buildx, Syft scanner, Cosign (release-evidence and "
+        "E2E workflows), Mosquitto, HAOS "
         f"and QEMU/OVMF pins are covered ({len(matches)} regex matches)."
     )
     return 0
