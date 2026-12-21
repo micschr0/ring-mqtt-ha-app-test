@@ -104,6 +104,8 @@ for name in "${expected[@]}"; do
     (( current > previous )) || die "restore gate $name is out of order"
     previous=$current
 done
+# The pattern intentionally contains literal shell variables.
+# shellcheck disable=SC2016
 grep -Fq 'ha backups restore "$BACKUP_SLUG" --app "$APP_ID"' "$work/restore.sh" ||
     die 'restore is not the app-scoped Supervisor restore'
 pass 'restore assertion ordering'
@@ -193,13 +195,19 @@ grep -Fq "ha backups new --name ring-mqtt-full-core" "$work/guest.sh" ||
 if grep -Eq 'ha backups new --name ring-mqtt-full-core.*--app' "$work/guest.sh"; then
     die 'the Core backup is filtered to one app instead of full'
 fi
+# The pattern intentionally contains literal shell variables.
+# shellcheck disable=SC2016
 grep -Fq 'ha backups restore "$CORE_BACKUP_SLUG"' "$work/guest.sh" ||
     die 'full Core restore is missing'
+# The pattern intentionally contains a literal shell variable.
+# shellcheck disable=SC2016
 if grep -Eq 'ha backups restore "\$CORE_BACKUP_SLUG".*--app' "$work/guest.sh"; then
     die 'the Core restore is app-scoped instead of full'
 fi
-grep -Fq '.data.type' "$work/guest.sh" && grep -Fq "full backup type" "$work/guest.sh" ||
+if ! grep -Fq '.data.type' "$work/guest.sh" ||
+    ! grep -Fq "full backup type" "$work/guest.sh"; then
     die 'the backup type is not asserted'
+fi
 grep -Fq 'input_text/create' "$work/guest.sh" ||
     die 'the Core API change does not create an input helper'
 grep -Fq 'save_persistent_states' "$work/guest.sh" ||

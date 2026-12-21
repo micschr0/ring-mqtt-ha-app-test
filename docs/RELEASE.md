@@ -4,6 +4,12 @@
 
 Add-on-Commit `474950a9523299b50fbe6095e8534f4245d709a4`, Paketbaum `afa7ca29cf23dc9b746608be7c80c2a2c77fa321`, Fork-Commit `960b199afd02e36aa1d8c4badbde92807a92fe54`. SHA-256 des rohen, ungepräfixten Git-Tars: `424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14`. Supervisor baut das Quellpaket beim Installieren und Aktualisieren selbst. Die App nutzt den Supervisor-Socket; `/data` ist beschreibbar, `/ssl` schreibgeschützt. Schutzmodus und Host-Portfreigaben unverändert lassen. Hinweise zu MQTT, Kamera und Rückweg stehen in der [App-Doku](../ring-mqtt/DOCS.md).
 
+## Continuous integration
+
+The standard [CI workflow](../.github/workflows/ci.yml) runs automatically on pushes to `main` and on pull requests with `contents: read` permissions only. It runs `actionlint`, `hadolint ring-mqtt/Dockerfile`, ShellCheck over `test/*.sh`, Supervisor `2026.12.0` manifest schema validation (`test/supervisor-schema.py`), the Node launcher/startup tests against the pinned fork fixture (`test/fork-fixture.sh`, commit `960b199afd02e36aa1d8c4badbde92807a92fe54`, raw Git archive SHA-256 `424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14`), and the bash logic tests `test/supervisor-app-acceptance.sh` and `test/supervisor-lab-readiness.sh`. Any failure blocks the job.
+
+The end-to-end workflows remain manual branch-push workflows and are not part of `main` or pull-request CI: `verify-amd64` (`push` to `verify/amd64`), `verify-supervisor-app` (`push` to `verify/supervisor-app`), and `verify-supervisor-lab` (`push` to `verify/supervisor-lab`).
+
 ## Identität und Umfang
 
 Die App verwendet `YYYY.M.N`: UTC-Jahr, Monat und fortlaufende Paketnummer im Monat. Die Version in `ring-mqtt/config.yaml` und der Standardwert für `BUILD_VERSION` im Dockerfile bleiben synchron. Die Ring-MQTT-Version und der vollständige Fork-Commit sind davon unabhängig.

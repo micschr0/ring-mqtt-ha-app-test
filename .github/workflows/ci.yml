@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Install pinned linters
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 --proto '=https' --tlsv1.2 \
+            -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          printf '%s  %s\n' \
+            '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' \
+            "$RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          install -m 0755 "$RUNNER_TEMP/actionlint" "$bin/actionlint"
+          curl -fsSL --retry 3 --proto '=https' --tlsv1.2 \
+            -o "$bin/hadolint" \
+            https://github.com/hadolint/hadolint/releases/download/v2.17.0/hadolint-linux-x86_64
+          printf '%s  %s\n' \
+            'f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3' \
+            "$bin/hadolint" | sha256sum --check --status
+          chmod 0755 "$bin/hadolint"
+          curl -fsSL --retry 3 --proto '=https' --tlsv1.2 \
+            -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+            https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          printf '%s  %s\n' \
+            '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754' \
+            "$RUNNER_TEMP/shellcheck.tar.xz" | sha256sum --check --status
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" "$bin/shellcheck"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Run actionlint
+        run: actionlint
+      - name: Run hadolint
+        run: hadolint ring-mqtt/Dockerfile
+      - name: Run ShellCheck
+        run: shellcheck test/*.sh
+      - name: Validate Supervisor app manifest schema
+        run: |
+          python3 -m pip install --disable-pip-version-check --no-deps \
+            --only-binary=:all: --require-hashes \
+            --target "$RUNNER_TEMP/schema-python" \
+            -r test/requirements-supervisor-schema.txt
+          PYTHONPATH="$RUNNER_TEMP/schema-python" python3 test/supervisor-schema.py
+      - name: Run Node launcher and startup tests with the pinned fork fixture
+        run: bash test/fork-fixture.sh
+      - name: Run supervisor app acceptance logic tests
+        run: bash test/supervisor-app-acceptance.sh
+      - name: Run supervisor lab readiness logic tests
+        run: bash test/supervisor-lab-readiness.sh
