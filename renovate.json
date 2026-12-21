@@ -1,0 +1,331 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "description": [
+    "Ring-MQTT Home Assistant app dependency policy.",
+    "Covers Dockerfile base images, pinned fork commit (archive SHA-256 is a coupled manual pin), GitHub Actions, npm/fork lockfiles, Alpine APKs, manual E2E QEMU/OVMF/HAOS pins and the Mosquitto test broker.",
+    "No automerge: every update requires the standard CI check and human review."
+  ],
+  "timezone": "Etc/UTC",
+  "schedule": [
+    "* 0-5 * * *"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "pinDigests": true,
+  "ignoreScripts": true,
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "separateMajorMinor": true,
+  "separateMinorPatch": true,
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "automerge": false,
+  "platformAutomerge": false,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": [
+      "security",
+      "dependencies"
+    ],
+    "automerge": false,
+    "platformAutomerge": false,
+    "minimumReleaseAge": null,
+    "prCreation": "immediate",
+    "prConcurrentLimit": 5,
+    "vulnerabilityFixStrategy": "lowest"
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "* 0-5 * * 1"
+    ],
+    "minimumReleaseAge": "3 days",
+    "labels": [
+      "dependencies",
+      "npm-lockfile"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Pinned Ring-MQTT fork commit in ring-mqtt/Dockerfile. archive_sha256 is a coupled manual pin: a fork commit update PR must recompute and commit the raw Git tar SHA-256 in the same PR; CI fails on mismatch.",
+      "managerFilePatterns": [
+        "/^ring-mqtt\\/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "revision=(?<currentDigest>[0-9a-f]{40}); \\\\"
+      ],
+      "currentValueTemplate": "main",
+      "depNameTemplate": "micschr0/ring-mqtt",
+      "packageNameTemplate": "https://github.com/micschr0/ring-mqtt",
+      "datasourceTemplate": "git-refs",
+      "versioningTemplate": "git",
+      "autoReplaceStringTemplate": "revision={{{newDigest}}}; \\"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned BuildKit image and digest in the manual AMD64 build workflow.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-amd64\\.yml$/"
+      ],
+      "matchStrings": [
+        "buildkit='moby/buildkit:(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})'"
+      ],
+      "depNameTemplate": "moby/buildkit",
+      "packageNameTemplate": "moby/buildkit",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "buildkit='moby/buildkit:{{{newValue}}}@{{{newDigest}}}'"
+    },
+    {
+      "customType": "regex",
+      "description": "Mosquitto test broker image digest in verify-supervisor-app.yml. Coupled with the broker version assertion in the same workflow; manual E2E review required.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-app\\.yml$/"
+      ],
+      "matchStrings": [
+        "MQTT_IMAGE='eclipse-mosquitto@(?<currentDigest>sha256:[0-9a-f]{64})'"
+      ],
+      "currentValueTemplate": "2.1.4-alpine",
+      "depNameTemplate": "eclipse-mosquitto",
+      "packageNameTemplate": "eclipse-mosquitto",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "MQTT_IMAGE='eclipse-mosquitto@{{{newDigest}}}'"
+    },
+    {
+      "customType": "regex",
+      "description": "Mosquitto test broker version assertion in verify-supervisor-app.yml; grouped with the broker image digest.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-app\\.yml$/"
+      ],
+      "matchStrings": [
+        "grep -Fq '(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)' \\|\\|"
+      ],
+      "depNameTemplate": "eclipse-mosquitto",
+      "packageNameTemplate": "eclipse-mosquitto",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+      "extractVersionTemplate": "^(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)-alpine$",
+      "autoReplaceStringTemplate": "grep -Fq '{{{newValue}}}' ||"
+    },
+    {
+      "customType": "regex",
+      "description": "HAOS image release name in the manual E2E workflows. sha256 and cosign signature are coupled manual pins verified by the workflows; refresh them from the signed SHA256SUMS in the same PR.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+      ],
+      "matchStrings": [
+        "image=haos_ova-(?<currentValue>[0-9]+\\.[0-9]+)\\.qcow2\\.xz"
+      ],
+      "depNameTemplate": "home-assistant/operating-system",
+      "packageNameTemplate": "home-assistant/operating-system",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "image=haos_ova-{{{newValue}}}.qcow2.xz"
+    },
+    {
+      "customType": "regex",
+      "description": "HAOS release download URL in the manual E2E workflows.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+      ],
+      "matchStrings": [
+        "release=https://github\\.com/home-assistant/operating-system/releases/download/(?<currentValue>[0-9]+\\.[0-9]+)"
+      ],
+      "depNameTemplate": "home-assistant/operating-system",
+      "packageNameTemplate": "home-assistant/operating-system",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "release=https://github.com/home-assistant/operating-system/releases/download/{{{newValue}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "HAOS Cosign certificate identity tag in the manual E2E workflows.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+      ],
+      "matchStrings": [
+        "build\\.yaml@refs/tags/(?<currentValue>[0-9]+\\.[0-9]+)"
+      ],
+      "depNameTemplate": "home-assistant/operating-system",
+      "packageNameTemplate": "home-assistant/operating-system",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "build.yaml@refs/tags/{{{newValue}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Observed HAOS version assertion in the manual E2E workflows.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+      ],
+      "matchStrings": [
+        "\\$os\\.data\\.version == \"(?<currentValue>[0-9]+\\.[0-9]+)\""
+      ],
+      "depNameTemplate": "home-assistant/operating-system",
+      "packageNameTemplate": "home-assistant/operating-system",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "$os.data.version == \"{{{newValue}}}\""
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned QEMU and OVMF apt package versions in the manual E2E workflows.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/verify-supervisor-(app|lab)\\.yml$/"
+      ],
+      "matchStrings": [
+        "(?<depName>qemu-system-x86|qemu-utils|ovmf)=(?<currentValue>[0-9A-Za-z:.+~-]+)"
+      ],
+      "datasourceTemplate": "deb",
+      "versioningTemplate": "deb",
+      "autoReplaceStringTemplate": "{{{depName}}}={{{newValue}}}"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Prioritize vulnerability fixes from GitHub alerts and OSV; never automerge.",
+      "matchJsonata": [
+        "$exists(vulnerabilityFixVersion)"
+      ],
+      "addLabels": [
+        "security"
+      ],
+      "prPriority": 10,
+      "minimumReleaseAge": null,
+      "automerge": false,
+      "platformAutomerge": false,
+      "schedule": [
+        "* * * * *"
+      ]
+    },
+    {
+      "description": "Group patch updates into one reviewed PR.",
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "groupName": "patch dependency updates",
+      "groupSlug": "patch-updates",
+      "addLabels": [
+        "patch"
+      ]
+    },
+    {
+      "description": "Group digest and pin digest updates into one reviewed PR.",
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest"
+      ],
+      "groupName": "digest pin updates",
+      "groupSlug": "digest-updates",
+      "addLabels": [
+        "digest"
+      ]
+    },
+    {
+      "description": "Disable automatic Dockerfile syntax frontend tag updates; the reviewed BuildKit build workflow controls the frontend, while base images and digests are managed below.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchDepTypes": [
+        "syntax"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Disable automatic GitHub runner label updates; manual E2E runner labels are coupled to the pinned QEMU/OVMF apt packages and require explicit E2E review.",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Mosquitto broker digest and version are coupled; keep them in one reviewed manual-E2E PR.",
+      "matchPackageNames": [
+        "eclipse-mosquitto"
+      ],
+      "groupName": "Mosquitto E2E broker",
+      "groupSlug": "mosquitto-e2e-broker",
+      "addLabels": [
+        "e2e-broker"
+      ]
+    },
+    {
+      "description": "HAOS image, release URL, certificate tag and version assertions are coupled with the signed SHA-256 and manual E2E workflows; group them in one reviewed PR.",
+      "matchPackageNames": [
+        "home-assistant/operating-system"
+      ],
+      "groupName": "HAOS E2E guest",
+      "groupSlug": "haos-e2e-guest",
+      "addLabels": [
+        "e2e-haos"
+      ]
+    },
+    {
+      "description": "Use official Alpine v3.25 x86_64 indexes for pinned APK packages.",
+      "matchDatasources": [
+        "apk"
+      ],
+      "registryUrls": [
+        "https://dl-cdn.alpinelinux.org/alpine?branch=v3.25&components=main,community&arch=x86_64"
+      ],
+      "addLabels": [
+        "alpine"
+      ]
+    },
+    {
+      "description": "Use Ubuntu 22.04 update and security indexes for QEMU/OVMF pins; deb has no release timestamps, so enforce manual E2E review.",
+      "matchDatasources": [
+        "deb"
+      ],
+      "matchPackageNames": [
+        "qemu-system-x86",
+        "qemu-utils",
+        "ovmf"
+      ],
+      "registryUrls": [
+        "https://archive.ubuntu.com/ubuntu?suite=jammy-updates&components=main,universe&binaryArch=amd64",
+        "https://security.ubuntu.com/ubuntu?suite=jammy-security&components=main,universe&binaryArch=amd64"
+      ],
+      "minimumReleaseAge": null,
+      "groupName": "E2E runner QEMU and OVMF",
+      "groupSlug": "e2e-runner-qemu-ovmf",
+      "addLabels": [
+        "e2e-runner"
+      ]
+    },
+    {
+      "description": "Fork commit updates use git-refs (no release timestamp) and require computing the coupled raw archive SHA-256 plus manual review with fork tests; keep them separate from other digest updates.",
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "minimumReleaseAge": null,
+      "addLabels": [
+        "fork"
+      ],
+      "groupName": "Ring-MQTT fork commit",
+      "groupSlug": "ring-mqtt-fork-commit",
+      "matchDepNames": [
+        "micschr0/ring-mqtt"
+      ]
+    },
+    {
+      "description": "npm lockfile and fork dependency update policy; npm runs with install scripts ignored and updates require review.",
+      "matchManagers": [
+        "npm"
+      ],
+      "minimumReleaseAge": "3 days",
+      "automerge": false,
+      "addLabels": [
+        "npm"
+      ]
+    }
+  ]
+}

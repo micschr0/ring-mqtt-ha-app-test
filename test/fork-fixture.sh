@@ -5,9 +5,25 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+dockerfile=$repo/ring-mqtt/Dockerfile
 fork_url=https://github.com/micschr0/ring-mqtt.git
-revision=960b199afd02e36aa1d8c4badbde92807a92fe54
-archive_sha256=424493a2f6da15ab49fa16db71a26ad05465a8edc040ee3933e7fca41b3b8f14
+
+mapfile -t revisions < <(
+    sed -nE 's/^[[:blank:]]*revision=([0-9a-f]{40});[[:blank:]]*\\$/\1/p' "$dockerfile"
+)
+mapfile -t archive_digests < <(
+    sed -nE 's/^[[:blank:]]*archive_sha256=([0-9a-f]{64});[[:blank:]]*\\$/\1/p' "$dockerfile"
+)
+if (( ${#revisions[@]} != 1 )); then
+    printf 'FAIL: expected exactly one revision=<40 hex>; declaration in %s\n' "$dockerfile" >&2
+    exit 1
+fi
+if (( ${#archive_digests[@]} != 1 )); then
+    printf 'FAIL: expected exactly one archive_sha256=<64 hex>; declaration in %s\n' "$dockerfile" >&2
+    exit 1
+fi
+revision=${revisions[0]}
+archive_sha256=${archive_digests[0]}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ring-mqtt-fork.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -34,7 +50,7 @@ printf 'Verified fork %s with archive SHA-256 %s\n' "$revision" "$actual_sha256"
 
 (
     cd "$src"
-    export npm_config_cache="$work/npm-cache"
+    export npm_config_cache="${npm_config_cache:-$work/npm-cache}"
     npm ci --omit=dev --ignore-scripts --no-audit --fund=false
     npm audit --omit=dev
     npm audit signatures

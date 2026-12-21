@@ -82,6 +82,10 @@ jobs:
               fail 'Expected the bundled Node Supervisor launcher as the image entrypoint.'
           printf 'Built %s: %s\n' "$image" "$labels"
 
+          python3 test/check-image-size.py "$image" ||
+              fail 'The loaded AMD64 image exceeds the documented size budget.'
+          image_size=$(docker image inspect --format '{{.Size}}' "$image")
+
           scratch=$(mktemp -d)
           container=
           network=
@@ -258,6 +262,6 @@ jobs:
           done
           test "$(docker inspect --format '{{.State.Running}}' "$container")" = true
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          printf 'AMD64 build and synthetic start passed.\nVersion=%s\nAdd-on commit=%s\nPackage tree=%s\nFork commit=%s\nSource tar SHA-256=%s\nImage ID=%s\nRun=%s\n' \
-              "$version" "$GITHUB_SHA" "$package_tree" "$fork_revision" "$archive_sha256" "$image" "$run_url" |
+          printf 'AMD64 build and synthetic start passed.\nVersion=%s\nAdd-on commit=%s\nPackage tree=%s\nFork commit=%s\nSource tar SHA-256=%s\nImage ID=%s\nImage size=%s bytes\nRun=%s\n' \
+              "$version" "$GITHUB_SHA" "$package_tree" "$fork_revision" "$archive_sha256" "$image" "$image_size" "$run_url" |
               tee -a "$GITHUB_STEP_SUMMARY"

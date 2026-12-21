@@ -82,9 +82,10 @@ def parse_pins():
     )
 
     node = re.search(
-        r"^FROM\s+docker\.io/library/node:([^@\s]+)@(sha256:[0-9a-f]{64})\s*$",
+        r"^FROM\s+docker\.io/library/node:([^@\s]+)@(sha256:[0-9a-f]{64})"
+        r"(?:\s+AS\s+\S+)?\s*$",
         dockerfile,
-        re.MULTILINE,
+        re.MULTILINE | re.IGNORECASE,
     )
     if not node:
         fail("ring-mqtt/Dockerfile must pin docker.io/library/node:<tag>@sha256:<digest>")
@@ -117,12 +118,12 @@ def parse_pins():
 
     flat = re.sub(r"\\\n", " ", dockerfile)
     apk_pins: list[tuple[str, str]] = []
-    for command in re.finditer(r"\bapk add --no-cache\b([^;]+)", flat):
+    for command in re.finditer(r"\bapk add\b([^;]+)", flat):
         tokens = command.group(1).split()
         index = 0
         while index < len(tokens):
             token = tokens[index]
-            if token == "--virtual":
+            if token in ("--virtual", "--cache-dir", "--repository"):
                 index += 2
                 continue
             if token.startswith("-"):

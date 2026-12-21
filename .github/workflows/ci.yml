@@ -8,10 +8,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      npm_config_cache: ${{ github.workspace }}/.npm-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,7 +25,16 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.23.0'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: |
+            renovate.json
+            ring-mqtt/Dockerfile
+      - name: Validate Renovate configuration
+        run: npx --yes --package renovate@45.44.5 -- renovate-config-validator --strict
+      - name: Check Renovate policy and pin-surface coverage
+        run: python3 test/check-renovate.py
+      - name: Check CI, workflow and Dockerfile policy
+        run: python3 test/check-ci.py
       - name: Install pinned linters
         run: |
           bin="$RUNNER_TEMP/bin"
@@ -54,6 +69,10 @@ jobs:
         run: hadolint ring-mqtt/Dockerfile
       - name: Run ShellCheck
         run: shellcheck test/*.sh
+      - name: Validate documentation links, anchors and banned terms
+        run: python3 test/check-docs.py
+      - name: Verify toolchain and APK pins against official sources
+        run: python3 test/verify-pins.py
       - name: Validate Supervisor app manifest schema
         run: |
           python3 -m pip install --disable-pip-version-check --no-deps \
@@ -65,6 +84,8 @@ jobs:
         run: bash test/check-build-context.sh
       - name: Run OCI verifier unit tests
         run: python3 test/test_verify_oci.py -v
+      - name: Run image size budget unit tests
+        run: python3 test/test_check_image_size.py -v
       - name: Run Node launcher, startup and fork security tests with the pinned fork fixture
         run: bash test/fork-fixture.sh
       - name: Run supervisor app acceptance logic tests
