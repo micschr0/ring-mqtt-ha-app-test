@@ -1,0 +1,23 @@
+# Gitleaks configuration for this repository.
+# Uses the built-in default rules. The allowlist below is scoped to explicit
+# synthetic values in test/ and .github/workflows/ fixtures; it is deliberately
+# rule-targeted so whole directories are not skipped during scanning.
+# Never store real credentials or broaden the marker/path patterns.
+
+title = "Ring-MQTT Home Assistant app secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Known synthetic fixture values in test/ and verification workflows; requires a test/workflow path AND a synthetic secret value."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(^|/)(test|\.github/workflows)/''',
+]
+regexTarget = "secret"
+regexes = [
+  '''(?i)^synthetic(?:[-_][a-z0-9._-]+)?$''',
+  '''^(?:auto_username|auto_password|test:user|lab-viewer|lab-synthetic-pass)$''',
+]

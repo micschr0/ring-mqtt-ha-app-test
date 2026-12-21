@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/micschr0/ring-mqtt-ha-app-test/security/advisories/new
+    about: Report vulnerabilities privately. Never share tokens, passwords, 2FA or alarm codes, stream URLs, raw logs or backups in public.
