@@ -146,12 +146,12 @@ jobs:
               supervisor=$(timeout 8 ha supervisor info --no-progress --raw-json 2>/dev/null) &&
               core=$(timeout 8 ha core info --no-progress --raw-json 2>/dev/null) &&
               [ "$(timeout 8 docker inspect -f '{{.State.Running}} {{.Config.Image}}' homeassistant 2>/dev/null)" \
-                = 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.1' ] &&
+                = 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.3' ] &&
               observed=$(jq -cen --argjson os "$os" --argjson supervisor "$supervisor" --argjson core "$core" '
                 select([$os, $supervisor, $core] | all(.result == "ok")) |
-                select($os.data.version == "18.4" and $supervisor.data.version == "2026.12.0"
+                select($os.data.version == "18.4" and $supervisor.data.version == "2026.12.4"
                   and $supervisor.data.arch == "amd64" and $supervisor.data.healthy == true
-                  and $supervisor.data.supported == true and $core.data.version == "2026.12.1") |
+                  and $supervisor.data.supported == true and $core.data.version == "2026.12.3") |
                 {haos: $os.data.version, supervisor: ($supervisor.data | {version, arch, healthy, supported}),
                   core: ($core.data | {version, machine})}') &&
               core_api_ready 2>/dev/null; then

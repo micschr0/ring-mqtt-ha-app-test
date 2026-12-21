@@ -25,18 +25,27 @@ grep -qx 'core_api_ready() {' "$work/readiness.sh"
 mkdir "$work/bin"
 cat > "$work/bin/docker" <<'SH'
 #!/bin/sh
+state=${FAKE_HOMEASSISTANT_RUNNING:-true}
+image=${FAKE_HOMEASSISTANT_IMAGE:-ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.3}
 case $1 in
-    inspect) printf 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.1\n' ;;
+    inspect) printf '%s %s\n' "$state" "$image" ;;
     exec) shift 3; exec "$@" ;;
     *) exit 2 ;;
 esac
 SH
 cat > "$work/bin/ha" <<'SH'
 #!/bin/sh
+haos=${FAKE_HAOS_VERSION:-18.4}
+supervisor=${FAKE_SUPERVISOR_VERSION:-2026.12.4}
+arch=${FAKE_SUPERVISOR_ARCH:-amd64}
+healthy=${FAKE_SUPERVISOR_HEALTHY:-true}
+supported=${FAKE_SUPERVISOR_SUPPORTED:-true}
+core=${FAKE_CORE_VERSION:-2026.12.3}
+machine=${FAKE_CORE_MACHINE:-qemux86-64}
 case "$1 $2" in
-    "os info") echo '{"result":"ok","data":{"version":"18.4"}}' ;;
-    "supervisor info") echo '{"result":"ok","data":{"version":"2026.12.0","arch":"amd64","healthy":true,"supported":true}}' ;;
-    "core info") echo '{"result":"ok","data":{"version":"2026.12.1","machine":"qemux86-64"}}' ;;
+    "os info") printf '{"result":"ok","data":{"version":"%s"}}\n' "$haos" ;;
+    "supervisor info") printf '{"result":"ok","data":{"version":"%s","arch":"%s","healthy":%s,"supported":%s}}\n' "$supervisor" "$arch" "$healthy" "$supported" ;;
+    "core info") printf '{"result":"ok","data":{"version":"%s","machine":"%s"}}\n' "$core" "$machine" ;;
     *) exit 3 ;;
 esac
 SH
@@ -133,6 +142,34 @@ expect_answer() { # name status body
     fi
 }
 
+expect_rejected() { # name env assignment...
+    local name=$1
+    shift
+    local sock="$work/$name.sock"
+    local log="$work/$name.log"
+    serve "$sock" 200 '{"state": "RUNNING"}'
+    local pid=$serve_pid
+    echo 1000 > "$work/clock"
+    if env PATH="$work/bin:$PATH" CLOCK_FILE="$work/clock" SUPERVISOR_CORE_API_SOCKET="$sock" "$@" \
+        bash -eu "$work/guest.sh" > "$log" 2>&1; then
+        echo "FAIL $name: guest script accepted mismatched readiness metadata" >&2
+        kill "$pid" 2>/dev/null || true
+        cat "$log" >&2
+        exit 1
+    fi
+    if ! grep -q 'Readiness timeout. Last observed: ' "$log"; then
+        echo "FAIL $name: guest script did not time out on mismatched readiness metadata" >&2
+        kill "$pid" 2>/dev/null || true
+        cat "$log" >&2
+        exit 1
+    fi
+    if ! wait "$pid"; then
+        echo "FAIL $name: fake Core did not serve the timeout diagnostic probe" >&2
+        exit 1
+    fi
+    echo "PASS $name"
+}
+
 expect_ready '200-running' "$work/200-running.sock" 200 '{"state": "RUNNING"}'
 expect_answer '200-starting' 200 '{"state": "STARTING"}'
 expect_answer '401-unauthorized' 401 '{"message": "Unauthorized"}'
@@ -156,15 +193,30 @@ if PATH="$work/bin:$PATH" CLOCK_FILE="$work/clock" SUPERVISOR_CORE_API_SOCKET="$
     exit 1
 fi
 grep -q 'Readiness timeout. Last observed: ' "$work/timeout.log"
-grep -q '"haos":"18.4"' "$work/timeout.log"
-grep -q '"version":"2026.12.0"' "$work/timeout.log"
-grep -q '"version":"2026.12.1"' "$work/timeout.log"
+grep -Fq '"haos":"18.4"' "$work/timeout.log"
+grep -Fq '"version":"2026.12.4"' "$work/timeout.log"
+grep -Fq '"version":"2026.12.3"' "$work/timeout.log"
+if grep -Eq '"version":"2026\.12\.(0|1)"' "$work/timeout.log"; then
+    echo 'FAIL timeout: log still reports stale Supervisor or Core pins' >&2
+    cat "$work/timeout.log" >&2
+    exit 1
+fi
 if grep -Eqi 'authorization|bearer|password|secret|token' "$work/timeout.log"; then
     echo 'FAIL timeout: log contains credential material' >&2
     cat "$work/timeout.log" >&2
     exit 1
 fi
 echo 'PASS timeout'
+
+expect_rejected 'old-supervisor' FAKE_SUPERVISOR_VERSION=2026.12.0
+expect_rejected 'old-core' FAKE_CORE_VERSION=2026.12.1
+expect_rejected 'old-homeassistant-image' \
+    FAKE_HOMEASSISTANT_IMAGE=ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.1
+expect_rejected 'wrong-haos' FAKE_HAOS_VERSION=18.3
+expect_rejected 'wrong-arch' FAKE_SUPERVISOR_ARCH=arm64
+expect_rejected 'unhealthy-supervisor' FAKE_SUPERVISOR_HEALTHY=false
+expect_rejected 'unsupported-supervisor' FAKE_SUPERVISOR_SUPPORTED=false
+expect_rejected 'stopped-container' FAKE_HOMEASSISTANT_RUNNING=false
 
 echo 1000 > "$work/clock"
 serve "$work/boot.sock" 200 '{"state": "RUNNING"}'
@@ -175,7 +227,9 @@ if ! wait "$boot"; then
     echo 'FAIL boot-evidence: fake Core did not serve the probe request' >&2
     exit 1
 fi
-grep -q '"haos":"18.4"' "$work/boot.log"
+grep -Fq '"haos":"18.4"' "$work/boot.log"
+grep -Fq '"supervisor":{"version":"2026.12.4","arch":"amd64","healthy":true,"supported":true}' "$work/boot.log"
+grep -Fq '"core":{"version":"2026.12.3","machine":"qemux86-64"}' "$work/boot.log"
 grep -qx 'core API: /api/core/state RUNNING' "$work/boot.log"
 grep -q 'Mounted on' "$work/boot.log"
 echo 'PASS boot-evidence'

@@ -226,6 +226,27 @@ for script in guest.sh fresh-guest.sh; do
 done
 pass 'candidate binding placeholders'
 
+for script in guest.sh fresh-guest.sh; do
+    grep -Fq "= 'true ghcr.io/home-assistant/qemux86-64-homeassistant:2026.12.3' ] &&" "$work/$script" ||
+        die "$script: readiness does not require the Home Assistant 2026.12.3 image"
+    grep -Fq '$supervisor.data.version == "2026.12.4"' "$work/$script" ||
+        die "$script: readiness does not require Supervisor 2026.12.4"
+    grep -Fq '$supervisor.data.arch == "amd64" and $supervisor.data.healthy == true' "$work/$script" ||
+        die "$script: readiness does not require a healthy amd64 Supervisor"
+    grep -Fq '$supervisor.data.supported == true and $core.data.version == "2026.12.3") |' "$work/$script" ||
+        die "$script: readiness does not require a supported Supervisor and Core 2026.12.3"
+    if grep -Eq 'qemux86-64-homeassistant:2026\.12\.1|\$supervisor\.data\.version == "2026\.12\.0"|\$core\.data\.version == "2026\.12\.1"' "$work/$script"; then
+        die "$script: readiness still expects stale Supervisor or Core pins"
+    fi
+done
+grep -Fq 'select($os.data.version == "18.4" and $supervisor.data.version == "2026.12.4"' "$work/guest.sh" ||
+    die 'upgrade guest readiness does not require HAOS 18.4'
+grep -Fq -- "--arg haos '18.4'" "$work/fresh-guest.sh" ||
+    die 'fresh guest readiness does not pin HAOS 18.4'
+grep -Fq 'select($os.data.version == $haos and $supervisor.data.version == "2026.12.4"' "$work/fresh-guest.sh" ||
+    die 'fresh guest readiness does not require HAOS 18.4 with the pinned Supervisor'
+pass 'guest readiness version pins'
+
 grep -Fq "BASELINE_SHA='0979af33180daa0c650c70f7ad7c4861ee608920'" "$work/guest.sh" ||
     die '2026.12.1 baseline commit is not pinned'
 grep -Fq "BASELINE_TREE='20047ef79389451b5b2486fe1b0531a1a335deea'" "$work/guest.sh" ||
