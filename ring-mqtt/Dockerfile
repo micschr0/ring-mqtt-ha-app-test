@@ -71,7 +71,7 @@ RUN --mount=type=bind,source=dev/login-log.test.mjs,target=/app/ring-mqtt/login-
 
 FROM node-runtime AS runtime-base
 RUN apk add --no-cache bash curl jq tzdata xz mosquitto-clients=2.1.2-r1 \
-    busybox=1.37.0-r32 ffmpeg=8.1.4-r0 ffmpeg-libs=8.1.4-r0 \
+    busybox=1.37.0-r35 ffmpeg=8.1.4-r0 ffmpeg-libs=8.1.4-r0 \
     libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 zlib=1.4-r0
 
 FROM runtime-base AS runtime
